@@ -1,0 +1,123 @@
+<!--title: 行動の塊と非同期推論：なぜ 50 歩まとめて出し、動かしながら次を考えるのか-->
+<!--desc: SmolVLA の行動の塊（チャンク）と非同期推論を「なぜ」の問いで読む。塊の長さと使い切る歩数（表 12・13）、同期だと止まる理由、待ち行列のしきい値 g の条件 g ≥ ℓ/(nΔt) の導き方、実機で約 30% 速くなった結果（図 5）、LeRobot 0.7.1 の実装とその後の RTC。待ち行列のシミュレータつき。-->
+<div class="hero">
+  <p class="eyebrow">行動の塊と非同期推論 ・ 論文 3.3 節・Algorithm 1・図 5・表 12・表 13</p>
+  <h1>行動の塊と非同期推論</h1>
+  <p class="lead">SmolVLA は 1 回の推論で 50 歩ぶんの行動を出します。この「塊」をいくつ使ってから次を考えるか、次をいつ考え始めるかで、ロボットの賢さと速さが変わります。論文の後半の主題、非同期推論はこの話です。</p>
+</div>
+
+<nav class="toc"><strong>このページ</strong><ol>
+  <li><a href="#chunk">なぜ 1 歩ずつでなく、50 歩まとめて出すのか</a></li>
+  <li><a href="#exec">なぜ塊を使い切らないほうがよいのか</a></li>
+  <li><a href="#async">なぜ動かしながら次を考えるのか</a></li>
+  <li><a href="#cond">止まらない条件 g ≥ ℓ/(nΔt)</a></li>
+  <li><a href="#sim">試す：待ち行列のシミュレータ</a></li>
+  <li><a href="#result">実機の結果</a></li>
+  <li><a href="#impl">実装とその後（RTC）</a></li>
+</ol></nav>
+
+<article>
+<section id="chunk">
+  <h2><span class="no">01</span><span class="q">問</span>なぜ 1 歩ずつではなく、50 歩まとめて出すのか</h2>
+  <p class="src">論文 表 12・4.7 節「Action chunk size」</p>
+  <div class="tablewrap"><table>
+    <caption>表 12（LIBERO の成功率 %）。塊の長さ n</caption>
+    <thead><tr><th>n</th><th class="num">Spatial</th><th class="num">Object</th><th class="num">Goal</th><th class="num">Long</th><th class="num">平均</th></tr></thead>
+    <tr><td>1</td><td class="num">45</td><td class="num">77</td><td class="num">54</td><td class="num">24</td><td class="num">50.0</td></tr>
+    <tr><td>10</td><td class="num">90</td><td class="num">94</td><td class="num">94</td><td class="num">58</td><td class="num">84.0</td></tr>
+    <tr><td>30</td><td class="num">85</td><td class="num">94</td><td class="num">87</td><td class="num">48</td><td class="num">78.5</td></tr>
+    <tr class="me"><td>50</td><td class="num">89</td><td class="num">94</td><td class="num">85</td><td class="num">53</td><td class="num">80.3</td></tr>
+    <tr><td>100</td><td class="num">83</td><td class="num">88</td><td class="num">85</td><td class="num">42</td><td class="num">74.5</td></tr>
+  </table></div>
+  <p>1 歩ずつ（n = 1）だと 50.0%、10 歩以上の塊にすると 75〜84%。差は 30 ポイント以上で、この論文の比べ合いの中で一番大きい差です。</p>
+  <p>ここで大事な読み方があります。表 12 の n = 50 の行は、表 13 の「1 歩ごとに考え直す」行と同じ数字（89・94・85・53）です。つまり表 12 は、<b>どの n でも、塊の最初の 1 歩だけを実行して、毎歩考え直している</b>と読めます（論文も「シミュレーションでは、1 歩ごとに新しい観測で推論する」と書いています）。それでも n = 1 は 50%、n = 50 は 80% です。</p>
+  <p>つまり塊の効き目は、「何歩か先まで見ずに動ける」ことだけではありません。<b>50 歩先までの動きを当てるように学習すると、最初の 1 歩も良くなる</b>のです。ACT（Zhao ほか 2023）が塊を導入したときの説明と同じで、人のお手本には「止まる」「ためらう」のような、今の観測だけでは決まらない動きが混ざっています。1 歩だけを当てると、その揺れをそのまま覚えてしまう。先までの動きをまとめて当てると、「この先どこへ向かうのか」という意図ごと覚えることになり、1 歩目も安定します。</p>
+  <p>長すぎても下がります（n = 100 で 74.5%）。遠い未来ほど観測からは決まらず、当てにくい部分が学習の目的の大半を占めてしまうからだと考えられます。</p>
+</section>
+
+<section id="exec">
+  <h2><span class="no">02</span><span class="q">問</span>なぜ塊を使い切らないほうがよいのか</h2>
+  <p class="src">論文 表 13・4.3 節</p>
+  <div class="tablewrap"><table>
+    <caption>表 13（LIBERO の成功率 %）。50 歩の塊のうち、次の観測までに実行する歩数</caption>
+    <thead><tr><th>実行する歩数</th><th class="num">Spatial</th><th class="num">Object</th><th class="num">Goal</th><th class="num">Long</th><th class="num">平均</th></tr></thead>
+    <tr><td>1</td><td class="num">89</td><td class="num">94</td><td class="num">85</td><td class="num">53</td><td class="num">80.3</td></tr>
+    <tr class="me"><td>10</td><td class="num">89</td><td class="num">94</td><td class="num">91</td><td class="num">57</td><td class="num">82.8</td></tr>
+    <tr><td>30</td><td class="num">76</td><td class="num">91</td><td class="num">74</td><td class="num">42</td><td class="num">70.8</td></tr>
+    <tr><td>50</td><td class="num">54</td><td class="num">70</td><td class="num">58</td><td class="num">25</td><td class="num">51.8</td></tr>
+  </table></div>
+  <p>塊を全部使い切ってから次を考える（50 歩）と 51.8% まで落ちます。50 歩は 30 fps なら 1.7 秒、LIBERO の 20 Hz なら 2.5 秒で、その間ロボットは<b>目をつぶって</b>動くことになります。物がずれても、つかみ損ねても、直せません。</p>
+  <p>逆に 1 歩ごとに考え直すと、毎歩推論するので計算が 50 倍かかります。<b>10 歩</b>はこの間で、成功率は 1 歩と同じかむしろ高く（82.8%）、推論は 10 分の 1 です。公開の LIBERO 用の重みの設定も <code>n_action_steps=10</code> です（<a href="/jikken">実験</a>のページもこの設定で動かしています）。</p>
+  <div class="note"><b>論文の中の食い違い</b>論文は、シミュレーションでは 1 歩ごとに考え直し、<b>実機では塊を全部使い切ってから</b>次を推論した（同期）と書いています。表 13 で一番悪い設定を、実機では使っていたことになります。非同期推論は、実機でこの「使い切り」をやめるための仕組みでもあります。</div>
+</section>
+
+<section id="async">
+  <h2><span class="no">03</span><span class="q">問</span>なぜ動かしながら次を考えるのか（非同期推論）</h2>
+  <p class="src">論文 3.3 節・図 2・Algorithm 1</p>
+  <p>塊を使ってから次を考える方法を、論文は<b>同期</b>と呼びます。同期の問題は、推論にかかる時間 ℓ の間、<b>手元に行動がなくロボットが止まる</b>ことです。小さなロボットの上の CPU で推論すれば、ℓ は数百ミリ秒から 1 秒を超えます。</p>
+  <p><b>非同期</b>では、推論と実行を別々に回します。ロボット側（RobotClient）は手元の待ち行列から行動を 1 つずつ実行し、<b>残りが塊の g 割を切ったら</b>、その時の観測を推論側（PolicyServer、別の GPU の計算機でもよい）に送ります。推論の間もロボットは残りの行動で動き続け、新しい塊が届いたら、重なる部分を合わせて（関数 \(f\)）待ち行列を差し替えます。</p>
+  <ul class="kp">
+    <li><b>g = 0</b>：空になってから頼む。同期と同じで、毎回 ℓ だけ止まる。</li>
+    <li><b>g = 0.7</b>：3 割使ったら頼む。論文の例。重なりが多いので、新しい観測で早めに修正できる。</li>
+    <li><b>g = 1</b>：毎歩頼む。いちばん反応が良いが、毎歩推論するので計算が重い。</li>
+  </ul>
+  <p>もう一つの工夫が<b>似た観測を捨てる</b>ことです。関節の角度で見て、前に送った観測とほとんど同じなら送りません（しきい値 ε）。ロボットが止まっているときに、同じような塊を何度も作って待ち行列を差し替え続けるのを防ぐためです。ただし待ち行列が空になったら、似ていても送ります。</p>
+</section>
+
+<section id="cond">
+  <h2><span class="no">04</span>止まらない条件 g ≥ ℓ/(nΔt)</h2>
+  <p class="src">論文 3.3 節「the behavior of async inference can be studied analytically」</p>
+  <p>制御の 1 刻みを Δt（30 fps なら 33 ms）、塊の長さを n、推論の往復にかかる時間を ℓ とします。待ち行列の残りが \(g\,n\) 個になった時点で推論を頼むと、その残りを使い切るまでの時間は \(g\,n\,\Delta t\) です。推論がそれより早く届けば、ロボットは止まりません。</p>
+  <div class="eq">$$g\,n\,\Delta t \;\ge\; \E[\ell] \qquad\Longleftrightarrow\qquad g \;\ge\; \frac{\E[\ell]/\Delta t}{n}$$</div>
+  <p>右辺は「推論の間に過ぎる刻みの数」を塊の長さで割ったものです。手元で測った推論の時間（<a href="/suiron#time">推論 01</a>）で計算した例です。</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>推論の時間 ℓ（Δt = 33.3 ms）</th><th class="num">n = 10 のとき要る g</th><th class="num">n = 50 のとき要る g</th></tr></thead>
+    <tr><td>34 ms（手元の RTX 5070、compile）</td><td class="num">0.10</td><td class="num">0.02</td></tr>
+    <tr><td>130 ms（手元の RTX 5070、そのまま）</td><td class="num">0.39</td><td class="num">0.08</td></tr>
+    <tr><td>300 ms</td><td class="num">0.90</td><td class="num">0.18</td></tr>
+    <tr><td>1,100 ms（手元の CPU、Ryzen 7 7700）</td><td class="num">3.3（無理）</td><td class="num">0.66</td></tr>
+  </table></div>
+  <p>塊が長いほど、遅い推論でも止まらずに済みます。<a href="#exec">02</a> では「塊を使い切らない」ほうが良いと言いましたが、非同期では塊の長さそのものが<b>推論の遅さを隠す余裕</b>になります。50 歩の塊は、使い切るためでなく、推論の間をつなぐために役立つわけです。</p>
+  <p>同期のとき止まっている時間の割合は \(\ell/(n\Delta t + \ell)\) で、n = 50・ℓ = 150 ms なら 8.3% です。観測を送る間隔は \((1-g)\,n\,\Delta t\)、新しい塊が届く間隔は平均して \((1-g)\,n\,\Delta t + \E[\ell]\) です。</p>
+</section>
+
+<section id="sim">
+  <h2><span class="no">05</span>試す：待ち行列のシミュレータ</h2>
+  <p>Algorithm 1 を簡単にしたものです。1 刻みごとに先頭の行動を 1 つ実行し、残りが g·n を切ったら推論を頼みます。推論は ℓ 後に届き、その間に実行した分を捨てて待ち行列を差し替えます（重なりは新しいほうを使う。推論は同時に 1 つまで、似た観測を捨てる仕組みはなし）。</p>
+  <div class="lab">
+    <div class="bar">
+      <span class="seg" id="q-preset"><button data-v="50,0,150,30">同期</button><button data-v="50,70,150,30">論文の例 g=0.7</button><button data-v="10,30,150,30">塊 10・g=0.3</button><button data-v="50,20,1000,30">遅い CPU</button></span>
+    </div>
+    <canvas id="q-cv" aria-label="待ち行列の残りの時間変化"></canvas>
+    <div class="calc" style="margin-top:10px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
+      <label><b>塊の長さ n</b><input type="range" id="q-n" min="5" max="100" value="50"><span class="v" id="q-nv">50</span></label>
+      <label><b>しきい値 g</b><input type="range" id="q-g" min="0" max="100" value="70"><span class="v" id="q-gv">0.70</span></label>
+      <label><b>推論の時間 ℓ</b><input type="range" id="q-l" min="10" max="1500" step="10" value="150"><span class="v" id="q-lv">150 ms</span></label>
+      <label><b>制御の fps</b><input type="range" id="q-f" min="10" max="60" value="30"><span class="v" id="q-fv">30</span></label>
+    </div>
+    <p class="read" id="q-read"></p>
+  </div>
+  <p>赤い帯がロボットの止まっている時間です。g を上げると止まらなくなり、実行する行動の元になった観測も新しくなります（観測の古さが下がる）。その代わり 1 秒あたりの推論の回数が増えます。<b>非同期は、計算を増やして、止まる時間と古い観測を減らす取引</b>です。</p>
+</section>
+
+<section id="result">
+  <h2><span class="no">06</span>実機の結果</h2>
+  <p class="src">論文 図 5（SO-100、3 つの作業）</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th></th><th class="num">成功率（3 作業の平均）</th><th class="num">1 回の時間（Pick-Place、10 回の平均）</th><th class="num">60 秒で運べた数</th></tr></thead>
+    <tr><td>同期</td><td class="num">78.3%</td><td class="num">13.75 秒</td><td class="num">9 個</td></tr>
+    <tr class="me"><td>非同期</td><td class="num">73.3%</td><td class="num">9.70 秒</td><td class="num">19 個</td></tr>
+  </table></div>
+  <p>1 回の作業は 29.5% 速くなり、60 秒の間に運べた数は 2 倍になりました。成功率は同じくらいと論文は書いていますが、仕分け（Sorting）は 70% → 50% に下がっています。設定（g など）は Pick-Place に合わせて決め、他の作業にもそのまま使ったとのことで、作業ごとに合わせる余地は残っています。</p>
+</section>
+
+<section id="impl">
+  <h2><span class="no">07</span>実装とその後（RTC）</h2>
+  <p class="src">LeRobot 0.7.1 の remote_inference・inference/execution.py、Black, Galliker, Levine 2025（arXiv:2506.07339）</p>
+  <p>論文のときの RobotClient / PolicyServer は、LeRobot 0.7.1 では <code>remote_inference</code>（Zenoh で通信）に置き換わっています。しきい値は g の割合ではなく<b>残りの再生時間（秒）</b>で決め（既定 0.5 秒、30 fps で 15 歩、n = 50 なら g = 0.3 に当たる）、しかも実際のしきい値は</p>
+  <div class="eq">$$\max\bigl(\text{refill\_seconds},\ \text{最近の往復時間} + 1\text{ 刻み}\bigr)$$</div>
+  <p>です。<b>上の条件 \(g\,n\,\Delta t \ge \ell\) を、測った往復時間で自動的に守る</b>作りになっています。</p>
+  <p>非同期にはもう一つ問題が残ります。新しい塊は古い塊とは別の雑音から作るので、差し替えた瞬間に動きが飛ぶことがあります（左から回るつもりだったのが右に変わる、など。<a href="/nagare#lab">フロー 04</a>）。論文の関数 \(f\) は重なりを合わせるだけでした。その後 Physical Intelligence が出した<b>RTC（Real-Time Chunking）</b>は、新しい塊を作るときに、<b>推論の間に実行されてしまう歩は古い塊のまま固定し、その後の重なりは古い塊に寄せる</b>ように、フローマッチングの各歩で速度を補正します（画像の穴埋めと同じ考え方）。学習し直さずに使えて、LeRobot では SmolVLA にも <code>rtc_config</code> で使えます。</p>
+</section>
+</article>
+<script defer src="/lab/hidouki.js"></script>

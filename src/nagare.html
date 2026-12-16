@@ -1,0 +1,123 @@
+<!--title: フローマッチング：なぜ行動を回帰で当てず、雑音から作るのか-->
+<!--desc: SmolVLA の行動の専門家が使うフローマッチングを「なぜ」の問いで読む。回帰では平均が障害物にぶつかる理由、実装の向き（τ=1 が雑音）と論文の式の食い違い、学習の時刻をベータ分布から引く理由、時刻の正弦波の埋め込み、1 歩だと平均になる理由と手元の実測。最適な速度場を式で計算する、2 つの道の分かれ道のおもちゃつき。-->
+<div class="hero">
+  <p class="eyebrow">フローマッチング ・ 論文 3.1 節「Flow matching action expert」・表 10</p>
+  <h1>フローマッチング</h1>
+  <p class="lead">SmolVLA の専門家は、行動を直接は出しません。雑音の行動を受け取り、「それをどちらへ動かせば本物の行動に近づくか」という速度を出します。その速度を 10 回たどると、雑音が行動の塊になります。なぜこんな回り道をするのか。答えは「お手本が二通り以上あるとき」にあります。</p>
+</div>
+
+<nav class="toc"><strong>このページ</strong><ol>
+  <li><a href="#why">なぜ回帰で当てないのか</a></li>
+  <li><a href="#eq">式（実装の向き）</a></li>
+  <li><a href="#velocity">なぜ速度を学ぶと分布が作れるのか</a></li>
+  <li><a href="#lab">試す：分かれ道のおもちゃ</a></li>
+  <li><a href="#beta">なぜ時刻をベータ分布から引くのか</a></li>
+  <li><a href="#time">なぜ時刻を正弦波で埋め込むのか</a></li>
+  <li><a href="#steps">なぜ 10 歩なのか</a></li>
+</ol></nav>
+
+<article>
+<section id="why">
+  <h2><span class="no">01</span><span class="q">問</span>なぜ行動を回帰で当てず、雑音から作るのか</h2>
+  <p class="src">論文 表 10・4.7 節「Regression vs. Flow Matching」</p>
+  <p>机の真ん中に障害物があり、その向こうの物を取りに行く場面を考えます。人のお手本の半分は左から回り、半分は右から回っています。ここで「観測から行動を当てる」回帰（2 乗誤差や絶対値の誤差を小さくする学習）をすると、モデルが覚えるのはお手本の<b>平均</b>、つまり<b>真ん中</b>です。真ん中には障害物があります。</p>
+  <p>2 乗誤差を最小にする答えは条件付きの平均で、絶対値の誤差なら中央値です。どちらも「よくある行動の一つ」ではなく「行動の代表値」を出します。お手本が一通りしかないなら代表値で困りませんが、<b>二通り以上に分かれる（多峰性がある）と、代表値はどのお手本とも違う行動</b>になります。</p>
+  <p>だから SmolVLA は行動の<b>分布そのものから 1 つ引く</b>方法を使います。雑音から始めて、学習した流れに沿って動かすと、お手本のどれか一つの近くに着く。左右どちらに着くかは、初めの雑音で決まります。</p>
+  <div class="tablewrap"><table>
+    <caption>表 10（LIBERO の成功率 %）。回帰は予測した塊と本物の塊の L1 誤差で学習</caption>
+    <thead><tr><th>学習の目的</th><th class="num">Spatial</th><th class="num">Object</th><th class="num">Goal</th><th class="num">Long</th><th class="num">平均</th></tr></thead>
+    <tr class="me"><td>フローマッチング</td><td class="num">89</td><td class="num">94</td><td class="num">85</td><td class="num">53</td><td class="num">80.25</td></tr>
+    <tr><td>回帰（L1）</td><td class="num">92</td><td class="num">85</td><td class="num">86</td><td class="num">38</td><td class="num">75.25</td></tr>
+  </table></div>
+  <p>差は平均で 5 ポイント、長い手順の Long で 15 ポイントです。Spatial では回帰のほうが高く、「いつも雑音から作るほうが良い」わけではありません。手順が長いほど、途中で「どちらでもよい」場面が増えるので、差が出やすいと考えられます。</p>
+</section>
+
+<section id="eq">
+  <h2><span class="no">02</span>式（実装の向き）</h2>
+  <p class="src">論文 3.1 節の式、LeRobot の make_flow_matching_inputs（FlowConvention.NOISE_AT_ONE）</p>
+  <p>観測 \(o\)（VLM の特徴）のもとで、本物の行動の塊を \(\bA\)（50 歩×32）、同じ形の標準正規の雑音を \(\beps\) とします。時刻 \(\tau\in[0,1]\) で両者をまっすぐ混ぜたものを、専門家への入力にします。</p>
+  <div class="eq">$$\bx_\tau = \tau\,\beps + (1-\tau)\,\bA \qquad \mathbf{u} = \frac{d\bx_\tau}{d\tau} = \beps - \bA$$</div>
+  <p>\(\tau=1\) が純粋な雑音、\(\tau=0\) が本物の行動です。\(\mathbf{u}\) はこのまっすぐな道の速度で、\(\tau\) によりません。専門家 \(v_\theta\) は、混ざった \(\bx_\tau\) と \(\tau\) と観測から、この速度を当てるように学習します。</p>
+  <div class="eq">$$\mathcal{L}(\theta) = \E_{\bA,\,\beps,\,\tau}\left[\,\bigl\| v_\theta(\bx_\tau, \tau, o) - (\beps - \bA)\bigr\|^2\,\right]$$</div>
+  <p>実装では 50 歩×32 次元のうち、詰め物の次元と、エピソードの終わりを越えた歩（<code>action_is_pad</code>）の誤差を除いて平均します。使うときは \(\tau=1\) の雑音から始め、\(\tau\) を 0.1 ずつ減らしながら速度をたどります（オイラー法）。</p>
+  <div class="eq">$$\bx_{\tau-0.1} = \bx_\tau - 0.1\; v_\theta(\bx_\tau, \tau, o) \qquad \tau = 1,\,0.9,\,\dots,\,0.1$$</div>
+  <div class="note"><b>論文の式との食い違い</b>SmolVLA の論文は \(\bA^\tau = \tau\bA + (1-\tau)\beps\)、速度は \(\beps - \bA\) と書いています。この混ぜ方だと \(\tau=1\) が本物の行動で、速度は \(d\bA^\tau/d\tau = \bA - \beps\) になるはずなので、<b>混ぜ方と速度の符号がかみ合っていません</b>。π0 の論文は「\(\tau=0\) が雑音、速度は \(\bA-\beps\)、\(\tau=0\) から 1 へたどる」で、論文の中ではかみ合っています。一方、公開の実装（π0 の openpi と LeRobot）は向きを逆にして \(\tau=1\) を雑音にしています。SmolVLA の論文は、π0 の論文の混ぜ方と、実装の速度を組み合わせてしまったように見えます。自分で実装するときは向きを一つに決めて、学習と推論で同じにすることが大事です（LeRobot は向きを <code>FlowConvention</code> という引数で明示しています）。</div>
+</section>
+
+<section id="velocity">
+  <h2><span class="no">03</span><span class="q">問</span>なぜ「速度」を学ぶと、分布から引けるのか</h2>
+  <p>学習で当てようとしている \(\beps - \bA\) は、同じ \(\bx_\tau\) でも、どの \(\bA\) と \(\beps\) から来たかで違う値になります。2 乗誤差で学習すると、モデルはその<b>平均</b>を覚えます。</p>
+  <div class="eq">$$v^*(\bx,\tau) = \E\bigl[\,\beps-\bA \;\big|\; \bx_\tau=\bx\,\bigr] = \frac{\bx - \E[\bA \mid \bx_\tau=\bx]}{\tau}$$</div>
+  <p>ここが回帰との違いです。回帰は「観測だけ」を条件に平均を取るので答えが 1 つに潰れますが、フローマッチングは<b>「観測と、今いる場所 \(\bx\)」を条件に</b>平均を取ります。右寄りの場所にいれば右の山へ、左寄りなら左の山へ向かう速度になる。この平均の速度で雑音をまとめて流すと、流れ着いた先の分布がお手本の分布と一致する、というのがフローマッチングの定理です（Lipman ほか 2022、Liu 2022）。</p>
+  <p>最後の式から分かるように、速度は「今の場所」と「今の場所から見たきれいな行動の見積もり \(\hat{\bA} = \E[\bA\mid\bx]\)」の差です。逆に、専門家の出す速度から \(\hat{\bA} = \bx_\tau - \tau\,v_\theta\) を毎歩計算できます。<a href="/jikken">実験</a>のページでは、この見積もりが 10 歩でどう変わるかを見ます。</p>
+</section>
+
+<section id="lab">
+  <h2><span class="no">04</span>試す：分かれ道のおもちゃ</h2>
+  <p>行動を 2 つの数（横・前）にしたおもちゃです。お手本は「左から回る」「右から回る」の 2 つの山で、真ん中に障害物があります。お手本が 2 つのガウス分布の混ざりなら、上の \(v^*\) は式で正確に計算できるので、<b>学習を完ぺきに終えた専門家</b>の流れを、このページの中で計算しています。</p>
+  <div class="lab">
+    <canvas id="fm-cv" aria-label="フローマッチングのおもちゃ"></canvas>
+    <div class="bar">
+      <span>歩数</span>
+      <span class="seg" id="fm-steps" role="group" aria-label="歩数">
+        <button data-n="1" aria-pressed="false">1</button><button data-n="2" aria-pressed="false">2</button><button data-n="3" aria-pressed="false">3</button><button data-n="5" aria-pressed="false">5</button><button data-n="10" aria-pressed="true">10</button><button data-n="50" aria-pressed="false">50</button>
+      </span>
+      <button class="plain" id="fm-play">もう一度流す</button>
+    </div>
+    <div class="bar">
+      <label>左のお手本の割合 <input type="range" id="fm-pl" min="0" max="100" value="50"> <span id="fm-plv">50%</span></label>
+      <label>山の幅 <input type="range" id="fm-s" min="5" max="60" value="18"> <span id="fm-sv">0.18</span></label>
+      <label><input type="checkbox" id="fm-field"> 速度場を描く</label>
+    </div>
+    <p class="read" id="fm-read"></p>
+  </div>
+  <ul class="kp">
+    <li><b>1 歩</b>にすると、点線の円のあたりに散らばった 400 本の雑音が、すべて<b>回帰の答え（✕）に集まり、障害物の中に入ります</b>。<a href="#steps">07</a> の式のとおりです。</li>
+    <li><b>2 歩</b>では 28% が障害物の中、<b>3 歩</b>で 7%、<b>5 歩</b>で 1%、<b>10 歩</b>で 0.2%（20,000 本で数えた値）。歩数を増やすほど、左右の山にきれいに分かれます。</li>
+    <li>左の割合を 80% にすると、10 歩で左に着くのが 81%。<b>お手本の割合どおりに分かれる</b>のが、分布から引くということです。</li>
+  </ul>
+</section>
+
+<section id="beta">
+  <h2><span class="no">05</span><span class="q">問</span>なぜ学習の時刻 τ を、一様でなくベータ分布から引くのか</h2>
+  <p class="src">論文 3.1 節「In keeping with Black et al. (2024), we sample τ from a Beta distribution」、VLAFlowMatching.sample_time</p>
+  <p>学習では、一つの例ごとに時刻 \(\tau\) を 1 つ引き、その時刻の \(\bx_\tau\) で速度を当てさせます。論文は「π0 にならってベータ分布から引く」としか書いていませんが、実装は次のとおりです。</p>
+  <div class="eq">$$\tau = 0.999\,s + 0.001,\qquad s \sim \mathrm{Beta}(1.5,\,1),\qquad p(s) = 1.5\,s^{0.5}$$</div>
+  <p>密度は \(s\) が大きいほど高いので、<b>雑音の多い側（τ が 1 に近い側）をよく引きます</b>。τ が 0.5 を超える割合は 64.7%、0.9 を超えるのは 14.6% です（一様なら 50% と 10%）。</p>
+  <p>理由は π0 の論文の付録 B に書かれています。要旨は次のとおりです。画像の生成の研究（Esser ほか 2024）は、「雑音の多い側では、モデルはデータの平均を覚えるだけでよい（易しい）」と考えて、真ん中の時刻を重く練習していました。しかしロボットでは事情が違う。雑音の多い側でモデルが覚えるのは<b>「この観測のときの平均の行動」\(\E[\bA\mid o]\)</b> で、観測は行動を強く決めるので、これは文から平均の画像を当てるよりずっと難しい。だから<b>雑音の多い側を重く練習する</b>、というものです。</p>
+  <p>これは <a href="#steps">07</a> の話とつながっています。雑音の多い側で覚える \(\E[\bA\mid o]\) は、まさに回帰の答えです。フローマッチングの最初の 1 歩は回帰と同じものを学んでいて、そこが一番難しい、ということです。</p>
+  <p>下の端を 0.001 にしてあるのは、推論の 1 歩の幅が 0.001 より大きい限り、\(\tau<0.001\) のところは使わないからです（π0 の論文は「最大 1,000 歩まで使える」と書いています）。</p>
+</section>
+
+<section id="time">
+  <h2><span class="no">06</span><span class="q">問</span>なぜ時刻を正弦波で埋め込むのか</h2>
+  <p class="src">VLAFlowMatching.embed_suffix、create_sinusoidal_pos_embedding（min_period=0.004、max_period=4）</p>
+  <p>専門家は、今が \(\tau\) のどこかを知らないと、どのくらい雑音を取り除けばよいか分かりません。そこで \(\tau\) を 720 次元のベクトルにします。</p>
+  <div class="eq">$$\mathrm{emb}(\tau) = \bigl[\sin(2\pi\tau/T_i),\ \cos(2\pi\tau/T_i)\bigr]_{i=1}^{360},\qquad T_i = 0.004\cdot 1000^{(i-1)/359}$$</div>
+  <p>周期は 0.004 から 4 まで、1.019 倍ずつ 360 段です。短い周期の成分は \(\tau\) の小さな違い（0.1 刻みの 1 歩の差）を見分け、長い周期の成分は「雑音側か行動側か」という大まかな位置を表します。1 つの数のまま入れるより、ネットワークが時刻で振る舞いを切り替えやすくなります（トランスフォーマーの位置の埋め込みと同じ考え方）。</p>
+  <p>この 720 次元を、各行動トークンの埋め込み（32→720 の線形）と<b>横につなぎ</b>（1,440 次元）、2 層の MLP（SiLU）で 720 に戻します。つまり時刻は、50 個の行動トークンすべてに同じものが足されて入ります。画像の拡散モデルでよく使う、時刻で正規化の係数を変える方法（adaLN）ではなく、π0 と同じ「つないで MLP」です。</p>
+</section>
+
+<section id="steps">
+  <h2><span class="no">07</span><span class="q">問</span>なぜ 10 歩なのか。1 歩ではだめなのか</h2>
+  <p class="src">論文 4.3 節「the flow matching is fixed to 10 steps」、手元の実測</p>
+  <p>1 歩だけ進むとどうなるかは、式から分かります。\(\tau=1\) では \(\bx_1 = \beps\) で、\(\beps\) と \(\bA\) は無関係なので、\(\E[\bA\mid\bx_1]\) は観測のもとでの行動の平均 \(\E[\bA]\) です。</p>
+  <div class="eq">$$\bx_0 = \bx_1 - 1\cdot v^*(\bx_1, 1) = \bx_1 - \bigl(\bx_1 - \E[\bA]\bigr) = \E[\bA]$$</div>
+  <p><b>1 歩のフローマッチングは、どの雑音から始めても回帰と同じ平均を出します。</b>おもちゃで 1 歩にすると全部が ✕ に集まったのはこのためです。分布から引くには、何歩かに分けて「今の場所」に応じた向きを使う必要があります。</p>
+  <p>公開の SmolVLA で、同じ場面・8 つの雑音について歩数を変えて確かめました（LIBERO-Object、<a href="/jikken">実験</a>と同じ場面。数は正規化した行動の単位で、お手本全体の標準偏差が 1）。</p>
+  <div class="tablewrap"><table>
+    <caption>種どうしのばらつき（8 つの雑音の標準偏差、50 歩×7 次元で平均）と、50 歩で解いた答えからのずれ（RMS）。場面 0 歩目</caption>
+    <thead><tr><th>歩数</th><th class="num">1</th><th class="num">2</th><th class="num">3</th><th class="num">5</th><th class="num">10</th><th class="num">20</th><th class="num">50</th></tr></thead>
+    <tr><td>種どうしのばらつき</td><td class="num">0.036</td><td class="num">0.022</td><td class="num">0.025</td><td class="num">0.031</td><td class="num">0.041</td><td class="num">0.048</td><td class="num">0.054</td></tr>
+    <tr><td>50 歩の答えからのずれ</td><td class="num">0.108</td><td class="num">0.074</td><td class="num">0.063</td><td class="num">0.051</td><td class="num">0.020</td><td class="num">0.009</td><td class="num">0</td></tr>
+  </table></div>
+  <p>読み取れることが 3 つあります。</p>
+  <ol class="kp">
+    <li><b>歩数を増やすほど、種どうしのばらつきが広がる</b>（2 歩の 0.022 → 50 歩の 0.054）。少ない歩数ほど平均に寄る、という理屈と同じ向きです。ただし 1 歩は 0.036 で、0 にはなりません。学習した速度場は \(\tau=1\) で理想の形（\(\bx - \E[\bA]\)）になりきっておらず、雑音が少し残ります。</li>
+    <li><b>そもそもばらつきがとても小さい</b>。50 歩でも 0.054 で、お手本全体の広がり（1）の 5% です。LIBERO の場面では、観測が決まれば行動もほぼ一つに決まり、分布は細い一つの山です。おもちゃのような二股は、この場面にはありません。</li>
+    <li><b>10 歩は 50 歩の答えから 0.020 しかずれない</b>。これ以上増やしても答えはほとんど変わらず、時間だけがかかります。10 歩という設定は、この「変わらなくなるところ」の手前で止めた値と読めます。</li>
+  </ol>
+  <p>時間は、1 歩ごとに専門家を 1 回通す分だけ増えます。RTX 5070 での実測は <a href="/suiron#steps">推論 03</a> にあります。</p>
+</section>
+</article>
+<script defer src="/lab/nagare.js"></script>

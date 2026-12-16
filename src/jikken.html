@@ -1,0 +1,123 @@
+<!--title: 学習済みの重みで試す：雑音から行動へ、注意の行き先、指示の文を変える-->
+<!--desc: 公開の SmolVLA（lerobot/smolvla_libero）を LIBERO-Object のシミュレータで動かし、手元の RTX 5070 で記録した結果をブラウザで見る。10 歩のフローマッチングで雑音が行動の塊になる様子と、8 つの雑音の違い。行動のトークンが層ごとに画像と文のどこを見ているか。指示の物の名前を変えても同じスープを運ぶ（物の名前を読んでいない）こと。-->
+<div class="hero">
+  <p class="eyebrow">実験 ・ lerobot/smolvla_libero ・ LIBERO-Object の課題 0（初期配置 0）・ RTX 5070</p>
+  <h1>学習済みの重みで試す</h1>
+  <p class="lead">ここまでのページの話を、公開されている SmolVLA の重みで確かめます。LIBERO の「アルファベットスープを拾ってかごに入れる」課題を手元のシミュレータで動かし、モデルの中の値を記録しました。このページの図は、その記録をブラウザで描いているだけで、ここでモデルは動いていません。</p>
+</div>
+
+<nav class="toc"><strong>このページ</strong><ol>
+  <li><a href="#steps">雑音はどうやって行動になるのか</a></li>
+  <li><a href="#attn">行動のトークンはどこを見ているのか</a></li>
+  <li><a href="#kotoba">なぜ物の名前を変えても、同じ物を運ぶのか</a></li>
+  <li><a href="#check">確かめたこと</a></li>
+  <li><a href="#cond">条件</a></li>
+</ol></nav>
+
+<article>
+<section id="steps">
+  <h2><span class="no">01</span><span class="q">問</span>雑音は、どうやって行動になるのか</h2>
+  <p class="src">tools/lab.py：VLAFlowMatching.sample_actions と同じ計算を、歩ごとに x_τ と速度 v を残しながら回したもの</p>
+  <p>エピソードの 0 歩目（動き出す前）・40 歩目（スープの真上）・90 歩目（スープを持ってかごへ向かう途中）の 3 つの場面で、同じ観測に<b>8 つの違う雑音</b>を入れて行動の塊を作りました。各歩で、専門家の出す速度から「きれいな行動の見積もり」</p>
+  <div class="eq">$$\hat{\bA}_0 = \bx_\tau - \tau\,v_\theta(\bx_\tau, \tau, o)$$</div>
+  <p>を計算し（<a href="/nagare#velocity">フロー 03</a>）、その見積もりの 50 歩を、シミュレータで同じ状態から実際に動かして手先の道すじを描いています（動かした後は状態を元に戻す）。</p>
+  <div class="lab">
+    <div class="bar">
+      <span>場面</span>
+      <span class="seg" id="jk-scene"><button data-v="0" aria-pressed="true">0 歩目</button><button data-v="40" aria-pressed="false">40 歩目</button><button data-v="90" aria-pressed="false">90 歩目</button></span>
+      <span>雑音の種</span>
+      <span class="seg" id="jk-seed"><button data-v="0" aria-pressed="true">1</button><button data-v="1" aria-pressed="false">2</button><button data-v="2" aria-pressed="false">3</button><button data-v="3" aria-pressed="false">4</button><button data-v="4" aria-pressed="false">5</button><button data-v="5" aria-pressed="false">6</button><button data-v="6" aria-pressed="false">7</button><button data-v="7" aria-pressed="false">8</button></span>
+    </div>
+    <canvas id="jk-cv" aria-label="手先の道すじと行動の塊"></canvas>
+    <div class="bar">
+      <span class="seg" id="jk-mode"><button data-v="k" aria-pressed="true">10 歩をたどる</button><button data-v="1" aria-pressed="false">1 歩で解く</button></span>
+      <label>歩 <input type="range" id="jk-k" min="0" max="10" value="10"> <span id="jk-kv">完成</span></label>
+    </div>
+    <p class="read" id="jk-read"></p>
+  </div>
+  <p>見えることを 3 つ書いておきます（ずれは 512×512 の画面のピクセルで、手先の位置を比べたもの）。</p>
+  <ol class="kp">
+    <li><b>最初に実行する 10 歩ぶんは、1 歩目の見積もりでほぼ決まっている。</b>1 歩目の見積もりを 10 歩動かした手先は、完成の塊を 10 歩動かした手先から、0 歩目と 40 歩目の場面で 1〜2 ピクセル（40 歩目の種 1 だけ 16）、90 歩目で 4〜6 ピクセルしか離れていません。公開の設定では塊のうち 10 歩だけを使う（<a href="/hidouki#exec">非同期 02</a>）ので、実際に使う部分は早く決まります。</li>
+    <li><b>塊の後ろのほうは、場面によっては 10 歩かけて直される。</b>50 歩目の手先は、0 歩目の場面では 1 歩目の見積もりと完成で 2 ピクセル以内ですが、スープを運んでいる 90 歩目では 32〜38 ピクセル離れています。0 歩目の場面で 10 歩の間に一番変わるのは、塊の後半の<b>指の開け閉め</b>です（右の一番下の線）。</li>
+    <li><b>8 つの雑音で、道すじがほとんど同じ。</b>0 歩目は 2 ピクセル以内、90 歩目でも 11 ピクセル以内です。40 歩目だけ、種 1 が他の 7 つから 25 ピクセル離れた所へ行きますが、つかむタイミング（10 歩目）は同じです。<a href="/nagare#lab">フロー 04</a> のおもちゃのような、左右にはっきり分かれる場面はありませんでした（<a href="/nagare#steps">フロー 07</a> の表）。</li>
+  </ol>
+  <p>右の 7 本の線のうち、回転の 3 本は大きく揺れて見えます。正規化した値なので、お手本の回転がもともと小さい（標準偏差 0.04〜0.08）ぶん、少しの違いが大きく見えるためです。</p>
+</section>
+
+<section id="attn">
+  <h2><span class="no">02</span><span class="q">問</span>行動のトークンは、どこを見ているのか</h2>
+  <p class="src">tools/lab.py：注意の確率（頭で平均）を、層ごとに記録したもの</p>
+  <p>専門家の 16 層それぞれで、50 個の行動のトークンが前置きのどこに注意を向けたかを、画像の 8×8 のマス（1 マスが 1 トークン、<a href="/kouzou#tokens">構造 02</a>）と文の語に重ねました。明るいマスほど強く見ていて、黄色の枠は各カメラで一番よく見られている 3 マスです（明るさは 2 台のカメラで共通の目盛り）。</p>
+  <div class="lab">
+    <div class="bar">
+      <span>場面</span>
+      <span class="seg" id="at-scene"><button data-v="0" aria-pressed="true">0 歩目</button><button data-v="40" aria-pressed="false">40 歩目</button><button data-v="90" aria-pressed="false">90 歩目</button></span>
+      <span>フローの歩</span>
+      <span class="seg" id="at-k"><button data-v="0" aria-pressed="true">1 歩目（τ=1）</button><button data-v="9" aria-pressed="false">10 歩目（τ=0.1）</button></span>
+    </div>
+    <canvas id="at-cv" aria-label="層ごとの注意の行き先"></canvas>
+    <div class="bar">
+      <label>層 <input type="range" id="at-l" min="1" max="16" value="1"> <span id="at-lv">第 1 層（自己注意）</span></label>
+    </div>
+    <p class="words" id="at-words"></p>
+    <p class="read" id="at-read"></p>
+  </div>
+  <ul class="kp">
+    <li><b>交差注意の層（偶数の層）は、行動どうしを見ないぶん、画像と文に配分が寄ります。</b>自己注意の層の後ろのほう（13・15 層）は、注意の半分ほどを行動どうしに使っています。塊の中で動きをそろえる役（<a href="/chuui#interleave">注意 01</a>）と合う形です。</li>
+    <li><b>手首のカメラは浅い層でよく見られ、深い層では前のカメラと文に移ります</b>（0 歩目の場面）。</li>
+    <li><b>文の語にも、層によっては半分を超える注意が向いています</b>（0 歩目の場面の第 12 層で 58%）。ところが次の <a href="#kotoba">03</a> では、物の名前を変えても行動は変わりません。</li>
+  </ul>
+  <div class="note"><b>注意の重みの読み方</b>注意の重みは「どこから値を持ってきたか」で、「それが行動を決めたか」ではありません。しかも VLM の中では層を重ねるうちに情報が混ざるので、「soup」の位置のトークンが「soup」という語だけを表しているとも限りません。<b>注意の図は手がかりで、証拠ではありません</b>。証拠にするには、入力を変えて行動が変わるかを見ます（次の節）。</div>
+</section>
+
+<section id="kotoba">
+  <h2><span class="no">03</span><span class="q">問</span>なぜ、指示の物の名前を変えても、同じ物を運ぶのか</h2>
+  <p class="src">tools/rollout.py：同じ初期配置で、指示の文だけを変えて閉ループで最後まで動かしたもの（最大 280 歩）</p>
+  <p>机の上には 7 つの物があります。元の指示は “pick up the alphabet soup and place it in the basket”。この文の<b>物の名前だけ</b>を、机の上にある別の物に変えて動かしました。モデルが言葉を読んでいるなら、ロボットは言われた物を取りに行くはずです。</p>
+  <div class="lab">
+    <canvas id="kt-cv" aria-label="指示を変えたときの手先の道すじ"></canvas>
+    <p class="read">黄の線：手先の道すじ（最初の画面に写したもの）。赤の点：指を閉じた所。白の点線の丸：最後のスープの位置。行を押すと切り替わります。</p>
+  </div>
+  <div class="tablewrap"><table id="kt-runs">
+    <thead><tr><th>指示の文</th><th class="num">歩</th><th>運んだ物</th><th>環境の判定</th></tr></thead>
+    <tbody>
+    <tr class="me"><td>pick up the <b>alphabet soup</b> and place it in the basket（元の文）</td><td class="num">151</td><td>スープをかごへ</td><td>成功</td></tr>
+    <tr><td>pick up the <b>salad dressing</b> and …</td><td class="num">280</td><td>スープをかごの上まで運ぶ（判定には入らない）</td><td>時間切れ</td></tr>
+    <tr><td>pick up the <b>cream cheese</b> and …</td><td class="num">280</td><td>スープをつかみ直し続ける（2 cm 動く）</td><td>時間切れ</td></tr>
+    <tr><td>pick up the <b>milk</b> and …</td><td class="num">140</td><td>スープをかごへ</td><td>成功</td></tr>
+    <tr><td>pick up the <b>tomato sauce</b> and …</td><td class="num">247</td><td>スープをかごへ</td><td>成功</td></tr>
+    <tr><td>pick up the <b>butter</b> and …</td><td class="num">146</td><td>スープをかごへ</td><td>成功</td></tr>
+    <tr><td>do nothing</td><td class="num">280</td><td>スープのそばで開け閉め（1 cm 動く）</td><td>時間切れ</td></tr>
+    <tr><td>hello</td><td class="num">280</td><td>スープのそばで開け閉め（動かない）</td><td>時間切れ</td></tr>
+    </tbody>
+  </table></div>
+  <p>結果ははっきりしていました。<b>牛乳・トマトソース・バターと言っても、ロボットはスープを運んでかごに入れます</b>（環境の「成功」は元の課題、つまりスープがかごに入ったかで判定しています）。ドレッシングとクリームチーズでも、手が向かうのはスープです。一方、“do nothing” や “hello” のように<b>文の形ごと変えると</b>、手はやはりスープのそばまで行き、指を何度も開け閉めしますが、持ち上げて運ぶところまで行きません。</p>
+  <p>この実行は決まった計算（雑音も種で固定）なので、同じ条件で 2 回動かして同じ結果になることを確かめました。別の初期配置（3 番）でも、“butter” の文でスープをかごに入れ（184 歩）、“do nothing” と “hello” では入れませんでした。</p>
+  <p><b>なぜこうなるのか。</b>LIBERO-Object の 10 課題は、課題ごとに机の上の物の組み合わせと置き方が決まっています。つまり<b>画像を見れば、どの課題か（どれを運ぶべきか）が分かってしまう</b>。学習で言葉を読む必要がなかったので、モデルは物の名前を使わずに、配置から運ぶ物を決めるようになった、と考えられます。文の形（“pick up … place it in the basket”）は、「拾って運ぶ」動作の引き金としては効いているようです。</p>
+  <p>これは SmolVLA だけの話ではありません。LIBERO-PRO（Zhou ほか 2025）は、標準の LIBERO で 9 割を超えるモデルが、物・初期配置・指示・環境を変えると 0% まで崩れること、運ぶ物を無関係な物に替えてもつかむ動作を続け、指示を壊しても出力が変わらないことを報告しています。LIBERO-Plus（Fei ほか 2025）も、多くの VLA が言葉の変化にほとんど反応せず、指示を丸ごと無視しがちだと書いています。<b>LIBERO の高い成功率は、「言葉に従う力」を測っていない</b>のです。<a href="/#numbers">トップ 03</a> の表を読むときの注意です。</p>
+  <aside class="side"><b>注</b>ここで試したのは LIBERO で仕上げた重みです。事前学習だけの <code>smolvla_base</code> や、実機で仕上げた重みが言葉をどう使うかは、別に確かめる必要があります。</aside>
+</section>
+
+<section id="check">
+  <h2><span class="no">04</span>確かめたこと</h2>
+  <ul class="kp">
+    <li><b>手で回したオイラー法が、LeRobot の <code>sample_actions</code> と一致すること。</b>3 つの場面・8 つの雑音で、最大の差は 0（bf16 のまま、同じ計算の順）。</li>
+    <li><b>道すじの写し方。</b>シミュレータの手先の 3 次元の位置を、カメラの行列で画面に写しています（robosuite の式を写したもの）。最初の位置がグリッパの上に乗ることを、画像で確かめました。</li>
+    <li><b>画像の向き。</b>LIBERO の画像は上下逆なので、LeRobot は 180° 回してからモデルに入れます（<code>LiberoProcessorStep</code>）。このページの画像も同じ向きに回してあり、モデルに入った 256×256 の画像と向きが一致することを並べて確かめました。</li>
+    <li><b>注意の記録。</b>注意の関数を包んで、マスクをかけた後のソフトマックスを計算し直しています。行動の出力は記録しないときと同じです。</li>
+  </ul>
+</section>
+
+<section id="cond">
+  <h2><span class="no">05</span>条件</h2>
+  <div class="tablewrap"><table>
+    <tr><th>重み</th><td><code>lerobot/smolvla_libero</code>（<code>smolvla_base</code> から LIBERO で仕上げたもの）、bf16 のまま</td></tr>
+    <tr><th>実装</th><td>LeRobot 0.7.1、PyTorch 2.15、RTX 5070</td></tr>
+    <tr><th>環境</th><td>LIBERO-Object の課題 0、初期配置 0（3 も一部）、最大 280 歩、塊のうち 10 歩を実行してから次を推論（公開の設定 <code>n_action_steps=10</code>）</td></tr>
+    <tr><th>入力</th><td>前のカメラ・手首のカメラ（256×256、180° 回す）、状態 8 次元、指示の文</td></tr>
+    <tr><th>雑音</th><td><code>torch.Generator().manual_seed(s)</code>（s = 0〜7）の 50×32 の標準正規</td></tr>
+    <tr><th>場面</th><td>元の指示で動かしたエピソードの 0・40・90 歩目（スープをつかむのは 47 歩目ごろ）</td></tr>
+  </table></div>
+</section>
+</article>
+<script defer src="/lab/jikken.js"></script>

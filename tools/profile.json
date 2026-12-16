@@ -1,0 +1,12 @@
+{
+ "steps_1": {
+  "wall_ms": 52.65,
+  "gpu_kernel_ms": 14.69,
+  "kernels": 3118
+ },
+ "steps_10": {
+  "wall_ms": 221.08,
+  "gpu_kernel_ms": 36.09,
+  "kernels": 14251
+ }
+}

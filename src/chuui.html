@@ -1,0 +1,106 @@
+<!--title: 注意のつなぎ方：交差注意と自己注意、因果マスク、KV キャッシュ-->
+<!--desc: SmolVLA の行動の専門家が VLM とどうつながるかを「なぜ」の問いで読む。なぜ交差注意と自己注意を 1 層おきに置くのか（表 6）、なぜ行動どうしは因果マスクなのか（表 7）、実装の「自己注意」の層が VLM も見ていること、層ごとの K・V、10 回くり返しても重くない理由（KV キャッシュ）。注意のマスクの図つき。-->
+<div class="hero">
+  <p class="eyebrow">注意のつなぎ方 ・ 論文 3.1 節「Interleaved cross and causal self-attention layers」・表 6・表 7</p>
+  <h1>注意のつなぎ方</h1>
+  <p class="lead">VLM と行動の専門家は、別々の重みを持つ 2 つのトランスフォーマーです。両者をつなぐのは注意（attention）だけで、どの層で、誰が誰を見てよいかで性能も速さも変わります。このページでは、論文の説明と LeRobot の実装を並べて、つなぎ方の一つ一つに「なぜ」を立てます。</p>
+</div>
+
+<nav class="toc"><strong>このページ</strong><ol>
+  <li><a href="#interleave">なぜ交差注意と自己注意を 1 層おきに置くのか</a></li>
+  <li><a href="#causal">なぜ行動どうしは「自分より前」だけを見るのか</a></li>
+  <li><a href="#mask">注意のマスク（実装）</a></li>
+  <li><a href="#implsa">実装の「自己注意」の層は何を見ているか</a></li>
+  <li><a href="#layerwise">なぜ最後の層でなく、層ごとの K・V を渡すのか</a></li>
+  <li><a href="#cache">なぜ 10 回くり返しても重くないのか</a></li>
+</ol></nav>
+
+<article>
+<section id="interleave">
+  <h2><span class="no">01</span><span class="q">問</span>なぜ交差注意と自己注意を 1 層おきに置くのか</h2>
+  <p class="src">論文 3.1 節・表 6（VLM は固定、ロボットでの事前学習なし）</p>
+  <p>専門家が VLM の情報を受け取る方法は、先行研究では 2 通りありました。</p>
+  <ul class="kp">
+    <li><b>自己注意（SA）</b>：VLM のトークンと行動のトークンを 1 列に並べ、まとめて注意を取る。π0 の方法。</li>
+    <li><b>交差注意（CA）</b>：行動のトークンが問い（Q）を出し、VLM の特徴を鍵と値（K・V）として見る。行動どうしは見ない。GR00T N1 の方法。</li>
+  </ul>
+  <p>SmolVLA は両方を <b>1 層ずつ交互に</b>置きます。16 層のうち 1・3・5…層目（実装の番号では 0・2・4…）が自己注意、2・4・6…層目が交差注意です。</p>
+  <div class="tablewrap"><table>
+    <caption>表 6（LIBERO の成功率 %）</caption>
+    <thead><tr><th>注意の種類</th><th class="num">Spatial</th><th class="num">Object</th><th class="num">Goal</th><th class="num">Long</th><th class="num">平均</th></tr></thead>
+    <tr><td>交差注意だけ（CA）</td><td class="num">87</td><td class="num">92</td><td class="num">83</td><td class="num">54</td><td class="num">79.0</td></tr>
+    <tr><td>自己注意だけ（SA、因果）</td><td class="num">80</td><td class="num">94</td><td class="num">84</td><td class="num">40</td><td class="num">74.5</td></tr>
+    <tr class="me"><td>交互（CA+SA）</td><td class="num">86</td><td class="num">99</td><td class="num">90</td><td class="num">67</td><td class="num">85.5</td></tr>
+  </table></div>
+  <p>交互にすると、どちらか一方より 6.5〜11 ポイント高く、特に長い手順の Long で 13 ポイント上がります。論文の説明は「役割が補い合う」です。交差注意の層は、毎回 VLM の特徴を新しく読み直すので、場面に沿った行動になる。自己注意の層は行動どうしを見るので、塊の中の動きがそろう。論文は<b>「自己注意を入れると行動の塊がなめらかになり、実機で特にはっきり分かる」</b>と書いています。</p>
+  <p>速さの面でも交互は得です。交差注意の層では、行動のトークンは 177 個の VLM の K・V を見るだけで、VLM の側は何も計算しません（キャッシュを読むだけ）。</p>
+</section>
+
+<section id="causal">
+  <h2><span class="no">02</span><span class="q">問</span>なぜ行動どうしは「自分より前」だけを見るのか</h2>
+  <p class="src">論文 3.1 節・表 7</p>
+  <p>50 個の行動のトークンは、時間の順に並んでいます。SmolVLA は自己注意の層で<b>因果マスク</b>をかけ、\(k\) 歩目のトークンは 1〜\(k\) 歩目だけを見られるようにします。π0 は逆に、行動どうしは全部見合う（双方向）設計でした。</p>
+  <div class="tablewrap"><table>
+    <caption>表 7（LIBERO の成功率 %、自己注意だけの専門家で比べたもの）</caption>
+    <thead><tr><th>行動どうしの注意</th><th class="num">Spatial</th><th class="num">Object</th><th class="num">Goal</th><th class="num">Long</th><th class="num">平均</th></tr></thead>
+    <tr><td>双方向</td><td class="num">79</td><td class="num">86</td><td class="num">82</td><td class="num">23</td><td class="num">67.5</td></tr>
+    <tr class="me"><td>因果（前だけ）</td><td class="num">80</td><td class="num">94</td><td class="num">84</td><td class="num">40</td><td class="num">74.5</td></tr>
+  </table></div>
+  <p>論文の説明は「未来の行動からの漏れを防ぐ」の一言です。ただ、なぜ漏れが悪いのかは書かれていません。フローマッチングでは 50 歩すべてに同じ時刻の雑音が乗っているので、未来の行動を見ても答えを盗み見ることにはなりません。考えられる理由は「\(k\) 歩目の行動を、それより後の（あいまいな）予定に左右させない」ほうが、ロボットが今やることが安定する、というものですが、論文はそこまで確かめていません。</p>
+  <p>もう一つ読み落としやすい点があります。本文は 3 つの案（行動どうしは見ない・因果・双方向）を比べたと書き、表 7 には 2 行しかありません。見ない案は表 6 の「交差注意だけ」（79.0）で、<b>因果の自己注意（74.5）より高い</b>のです。論文も「意外にも、見ない案が健闘する」と書いています。行動どうしの注意は、単独では VLM を読み直すことほど役に立たず、交差注意と組み合わせたときに効く、と読めます。</p>
+  <aside class="side"><b>注</b>表 6 の SA の行と表 7 の因果の行は同じ数字（同じ設定）です。表 7 は「自己注意だけの専門家」の中での比べ合いで、完成品（交互）で双方向にしたらどうなるかは測られていません。</aside>
+</section>
+
+<section id="mask">
+  <h2><span class="no">03</span>注意のマスク（実装）</h2>
+  <p class="src">make_att_2d_masks（big_vision・openpi からの写し）、VLAFlowMatching.embed_prefix・embed_suffix</p>
+  <p>実装は、「誰が誰を見てよいか」を、トークンごとの 0/1 の列 1 本で表します。画像と文のトークンは 0、状態のトークンは 1、50 個の行動のトークンはそれぞれ 1 です。この列の累積和を取り、<b>自分の累積和以下のトークンだけを見てよい</b>、という規則です。</p>
+  <div class="eq">$$c_i = \sum_{j\le i} m_j,\qquad i \text{ が } j \text{ を見てよい} \iff c_j \le c_i \ \text{かつ}\ j \text{ が詰め物でない}$$</div>
+  <p>画像と文は累積和が 0 なので互いに全部見合い（双方向）、状態は 1 なので画像と文と自分を見る。行動の \(k\) 歩目は累積和が \(1+k\) なので、前置き全部と 1〜\(k\) 歩目を見る。前置きは行動を一つも見ません。</p>
+  <div class="tablewrap" style="margin:0"><figure class="fig" style="min-width:600px">
+    <!--include: fig/mask.svg-->
+    <figcaption><b>図 1</b>左が自己注意の層（1・3・…・15 層目、実装の番号では 0・2・…・14）、右が交差注意の層のマスク。行が見る側、列が見られる側で、塗った所が見てよい所。文の詰め物（48 トークンのうち使わない 35）は誰からも見られない。状態は 1 トークンなので図では細すぎて見えないが、画像と文の行からは見られず、状態の行は画像と文と自分を見る。</figcaption>
+  </figure></div>
+  <p>この規則の大事な帰結は、<b>前置き（画像・文・状態）の計算が、行動にも時刻 τ にもよらない</b>ことです。だから前置きは 1 回だけ計算すればよく、これが <a href="#cache">06</a> の KV キャッシュの前提になります。</p>
+</section>
+
+<section id="implsa">
+  <h2><span class="no">04</span><span class="q">問</span>実装の「自己注意」の層は、何を見ているのか</h2>
+  <p class="src">SmolVLMWithExpertModel.forward_attn_layer・forward_cross_attn_layer</p>
+  <p>論文は自己注意の層を「行動のトークンどうしが見合う層」と説明します。実装を読むと、もう少し広いものです。自己注意の層では、<b>VLM の前置きの Q・K・V と、専門家の行動の Q・K・V を 1 列につないで</b>、上の図のマスクで注意を取ります。つまり行動のトークンは、行動どうしだけでなく<b>同じ層の前置き 177 トークンも見ています</b>。π0 の「共同の注意」と同じ形で、交差注意の層との違いは「行動どうしも見るかどうか」です。</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>層</th><th>行動の Q が見る K・V</th><th>行動どうし</th><th>VLM の側</th></tr></thead>
+    <tr><td>自己注意（0・2・…・14）</td><td>前置き（VLM が作った K・V）＋行動（専門家が作った K・V）</td><td>因果</td><td>前置きどうしで注意（行動は見ない）</td></tr>
+    <tr><td>交差注意（1・3・…・15）</td><td>前置きだけ（VLM の K・V を専門家が 320→320 で写し直したもの）</td><td>見ない</td><td>前置きどうしで注意</td></tr>
+  </table></div>
+  <p>1 列につなぐには、VLM と専門家で<b>頭の数と頭の幅がそろっている</b>必要があります。専門家の幅は 720 なのに、Q の写像が 720→960（15 頭×64）、K・V が 720→320（5 組×64）なのはこのためです（<a href="/kouzou#width">構造 05</a>）。</p>
+  <p>交差注意の層には細かい作りがあります。VLM の K はすでに位置の回転（RoPE）をかけた後のもので、それを専門家の線形（320→320）で混ぜてから使います。一方、行動の Q には 0〜49 の位置で回転をかけます。RoPE は「Q と K に同じ規則の回転をかけると、内積が相対的な位置だけで決まる」という仕組みですが、回転の後で 320 次元を混ぜるとこの性質は保たれません。交差注意の層での位置の扱いは、相対位置というより、学習で決まる何かです。実装はそれでも動き、表 6 の数字が出ています。</p>
+</section>
+
+<section id="layerwise">
+  <h2><span class="no">05</span><span class="q">問</span>なぜ最後の層でなく、層ごとの K・V を渡すのか</h2>
+  <p class="src">論文 3.1 節・図 1、SmolVLMWithExpertModel.forward</p>
+  <p>専門家の \(i\) 層目は、VLM の \(i\) 層目の K・V を見ます。専門家の 1 層目は VLM の 1 層目の（画像に近い、細かい）特徴を、16 層目は VLM の 16 層目の（意味に近い）特徴を見る。<b>VLM の深さに沿って、専門家が並走する</b>形です。π0 と同じ作りで、専門家の層の数を VLM と同じ 16 にしてあるのはこのためです。</p>
+  <p>理由は <a href="/kouzou#skip">構造 01</a> と同じ考え方です。行動に要る情報（物の位置、手との距離）は、最後の層にだけあるとは限らず、途中の層のほうがよく残っていることがある。層ごとに渡しておけば、どの深さの特徴を使うかは専門家が学習で選べます。</p>
+  <p>論文の式は「\(N\) 層目の VLM の特徴」と書いていますが、図 1 と実装は層ごとです。<a href="/jikken#attn">実験 02</a> では、層によって行動のトークンがどの画像の場所を見ているかが変わる様子を見られます。</p>
+</section>
+
+<section id="cache">
+  <h2><span class="no">06</span><span class="q">問</span>なぜ 10 回くり返しても重くないのか</h2>
+  <p class="src">VLAFlowMatching.sample_actions・denoise_step、計算量は tools/verify.py の概算</p>
+  <p>フローマッチングは専門家を 10 回通します。もし毎回、画像と VLM まで計算し直したら 10 倍重くなります。SmolVLA はそうしません。<a href="#mask">03</a> のとおり前置きは行動を見ないので、前置きの 16 層の K・V は、雑音にも時刻にもよりません。そこで、</p>
+  <ol class="kp">
+    <li>画像 2 枚・文・状態を VLM の 16 層に<b>1 回だけ</b>通し、各層の K・V を取っておく（177 トークン×16 層×K と V×320 次元、bf16 で約 3.6 MB）。</li>
+    <li>10 歩のそれぞれでは、<b>50 個の行動のトークンだけ</b>を専門家に通す。自己注意の層では取っておいた K・V に行動の K・V を一時的につなぎ、終わったら切り落として前置きだけに戻す（<code>layer.crop(...)</code>）。</li>
+  </ol>
+  <div class="tablewrap"><table>
+    <caption>行列の掛け算の量（概算、GFLOP）</caption>
+    <thead><tr><th>部品</th><th class="num">取っておく場合</th><th class="num">毎回計算し直す場合</th></tr></thead>
+    <tr><td>画像 2 枚（SigLIP＋つなぎ）</td><td class="num">434</td><td class="num">434（画像だけは取っておいても）</td></tr>
+    <tr><td>VLM の 16 層（177 トークン）</td><td class="num">58（1 回）</td><td class="num">576（10 回）</td></tr>
+    <tr><td>専門家（50 トークン）</td><td class="num">106（10 回）</td><td class="num">106</td></tr>
+    <tr class="h"><th>合計</th><th class="num">598</th><th class="num">1,116</th></tr>
+  </table></div>
+  <p>K・V を取っておけるのは、マスクで「前置きは行動を見ない」と決めてあるからです。もし前置きが行動を見る設計なら、行動が 1 歩ごとに変わるたびに VLM も全部計算し直しになります。<b>マスクの決め方が、そのまま推論の速さを決めている</b>わけです。手元の RTX 5070 では、VLM の 16 層を 1 回通すのに 10.2 ms、専門家の 1 歩に 10.3 ms かかりました（<a href="/suiron#time">推論 01</a>）。取っておかなければ、10 歩で VLM の分だけ 90 ms 余計にかかる計算です。</p>
+</section>
+</article>

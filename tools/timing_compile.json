@@ -1,0 +1,17 @@
+{
+ "device": "NVIDIA GeForce RTX 5070",
+ "torch": "2.15.0+cu132",
+ "threads": 8,
+ "compile": true,
+ "results": {
+  "sample_actions_10": {
+   "p50": 34.179,
+   "p10": 31.552,
+   "p90": 37.319,
+   "n": 100
+  },
+  "peak_alloc_mib": 892.2,
+  "weights_mib": 864.6,
+  "compile_first_call_s_10": 239.3
+ }
+}

@@ -1,0 +1,109 @@
+<!--title: SmolVLA を読む ― 小さなロボットの基盤モデルを、式と実装と実測で-->
+<!--desc: 4.5 億パラメータの視覚・言語・行動モデル SmolVLA（Shukor ほか 2025）を、論文の式・LeRobot 0.7.1 の実装・RTX 5070 での実測で読むノート。VLM の後ろ半分を捨てる理由、画像 1 枚 64 トークン、フローマッチングで行動の塊を作る理由、交差注意と自己注意を交互に置く理由、非同期推論を「なぜ」の問いで追い、学習済みの重みを LIBERO で動かして確かめる。-->
+<div class="hero">
+  <p class="eyebrow">arXiv:2506.01844 ・ Shukor, Aubakirova, Capuano, Kooijmans ほか（Hugging Face ほか、2025）</p>
+  <h1>SmolVLA を読む</h1>
+  <p class="lead">SmolVLA は、カメラの画像と言葉の指示とロボットの状態から、次の 50 歩ぶんの動きをまとめて出すモデルです。視覚と言語のモデル（VLM）に「行動の専門家」を足した形で、全部で 4.5 億パラメータ。同じ形の π0（33 億）の 7 分の 1 ほどの大きさで、ふつうの GPU 1 枚で学習でき、CPU でも動かせます。このノートでは、小さくするための一つ一つの選択を<b>「なぜそうするのか」という問い</b>にして、論文の表と、LeRobot の実装と、手元の GPU での実測で確かめます。</p>
+</div>
+
+<nav class="toc"><strong>このページ</strong><ol>
+  <li><a href="#claims">論文の主張を 5 行で</a></li>
+  <li><a href="#arch">全体の形</a></li>
+  <li><a href="#numbers">論文の数字</a></li>
+  <li><a href="#why">「なぜ」の一覧</a></li>
+  <li><a href="#pages">ページの順</a></li>
+  <li><a href="#rules">このノートの決まり</a></li>
+</ol></nav>
+
+<article>
+<section id="claims">
+  <h2><span class="no">01</span>論文の主張を 5 行で</h2>
+  <p class="src">論文 1 章・3 章</p>
+  <ol class="kp">
+    <li><b>小さな VLM（SmolVLM-2、5 億）を土台にし、その言語モデルの後ろ半分の層を捨てる</b>。画像は 1 枚 64 トークンまで縮める（<a href="/kouzou">構造</a>）。</li>
+    <li><b>行動は「行動の専門家」が、フローマッチングで雑音から 50 歩ぶんまとめて作る</b>。平均を当てる回帰より、迷う場面に強い（<a href="/nagare">フローマッチング</a>）。</li>
+    <li><b>専門家の層は、VLM を見る交差注意と、行動どうしを見る自己注意を 1 層おきに置く</b>。行動どうしは「自分より前」だけを見る（<a href="/chuui">注意のつなぎ方</a>）。</li>
+    <li><b>研究所のデータではなく、個人が安いロボット（SO-100）で集めて公開した 481 のデータで事前学習する</b>。2.3 万エピソードで、ほかの VLA より 1 桁少ない（<a href="/data">データと学習</a>）。</li>
+    <li><b>動かしながら次を考える「非同期推論」で、考えている間に止まらないようにする</b>。実機で 1 回の作業が約 30% 速くなった（<a href="/hidouki">非同期推論</a>）。</li>
+  </ol>
+  <p>新しい理論を一つ出す論文ではなく、「小さく、安く、誰でも再現できる VLA」を作るための選択を積み上げ、それぞれを表で確かめた報告です。だから読み方も、<b>選択の一つ一つに「なぜ」を立て、表の数字と実装で確かめる</b>のが合っています。</p>
+</section>
+
+<section id="arch">
+  <h2><span class="no">02</span>全体の形（LIBERO 用の公開の重み）</h2>
+  <p class="src">論文 図 1・3.1 節、LeRobot 0.7.1 の modeling_smolvla.py・smolvlm_with_expert.py（形とパラメータ数は手元で数えた値）</p>
+  <div class="tablewrap" style="margin:0">
+  <figure class="fig" style="min-width:640px">
+    <!--include: fig/arch.svg-->
+    <figcaption><b>図 1</b>SmolVLA の形。左の 3 種類の入力を 177 個のトークンにして VLM の前半 16 層に通し、各層の K・V（注意で「見られる側」の値）を、同じ番号の専門家の層に渡す。専門家は雑音の行動 50×32 を受け取って速度を出し、それを 10 回たどると行動の塊になる。LIBERO では 7 次元（手先の移動 3・回転 3・指 1）だけ使い、残りの 25 次元は 0 で詰める。</figcaption>
+  </figure>
+  </div>
+  <p>流れを一文で言うと、<b>画像と文と状態を 1 回だけ VLM に通して「場面の要約」を作り、その要約を見ながら、専門家が雑音を 10 歩かけて 50 歩ぶんの動きに変える</b>、です。重い VLM は 1 回、軽い専門家は 10 回。この分け方が速さの元です（<a href="/chuui#cache">注意 05</a>）。</p>
+  <aside class="side"><b>注</b>VLA は Vision-Language-Action の略。画像と言葉を入れて、ロボットへの指令（行動）を出すモデルのこと。</aside>
+</section>
+
+<section id="numbers">
+  <h2><span class="no">03</span>論文の数字</h2>
+  <p class="src">論文 表 2（LIBERO、各課題 10 回、成功率 %）・表 3（実機 SO-100）</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>モデル</th><th class="num">大きさ</th><th class="num">ロボットで事前学習</th><th class="num">Spatial</th><th class="num">Object</th><th class="num">Goal</th><th class="num">Long</th><th class="num">平均</th></tr></thead>
+    <tr><td>OpenVLA</td><td class="num">7B</td><td class="num">あり</td><td class="num">84.7</td><td class="num">88.4</td><td class="num">79.2</td><td class="num">53.7</td><td class="num">76.5</td></tr>
+    <tr><td>π0</td><td class="num">3.3B</td><td class="num">あり</td><td class="num">90</td><td class="num">86</td><td class="num">95</td><td class="num">73</td><td class="num">86.0</td></tr>
+    <tr><td>π0（VLM から）</td><td class="num">3.3B</td><td class="num">なし</td><td class="num">87</td><td class="num">63</td><td class="num">89</td><td class="num">48</td><td class="num">71.8</td></tr>
+    <tr><td>SmolVLA</td><td class="num">0.24B</td><td class="num">なし</td><td class="num">87</td><td class="num">93</td><td class="num">88</td><td class="num">63</td><td class="num">82.75</td></tr>
+    <tr class="me"><td>SmolVLA</td><td class="num">0.45B</td><td class="num">なし</td><td class="num">90</td><td class="num">96</td><td class="num">92</td><td class="num">71</td><td class="num">87.3</td></tr>
+    <tr><td>SmolVLA</td><td class="num">2.25B</td><td class="num">なし</td><td class="num">93</td><td class="num">94</td><td class="num">91</td><td class="num">77</td><td class="num">88.75</td></tr>
+  </table></div>
+  <p>実機（SO-100 の 3 つの作業の平均）では、SmolVLA 78.3%、π0 61.7%、ACT 48.3% です（表 3）。π0 は 7 倍以上大きいモデルです。ただし LIBERO の点が高いことが「言葉を理解して動いている」ことを意味しない点は、<a href="/jikken#kotoba">実験 03</a> で確かめます。</p>
+  <aside class="side"><b>注</b>LIBERO は机の上の操作のシミュレータの課題集。Spatial（置き場所）・Object（物）・Goal（目的）・Long（長い手順）の 4 組 × 10 課題。</aside>
+</section>
+
+<section id="why">
+  <h2><span class="no">04</span>「なぜ」の一覧</h2>
+  <p>各ページは、次の問いで組んでいます。気になる問いから読んでもかまいません。</p>
+  <ol class="why">
+    <li><a href="/kouzou#skip">なぜ VLM の後ろ半分の層を捨てるのか</a><span>行動に要る特徴は最後の層にあるとは限らない。半分にすると、VLM も専門家も計算が半分になる。</span></li>
+    <li><a href="/kouzou#tokens">なぜ画像 1 枚を 64 トークンにするのか</a><span>注意の計算はトークン数の 2 乗。1024 パッチを 4×4 ずつまとめて、空間を縮めて幅に移す。</span></li>
+    <li><a href="/kouzou#upscale">なぜ 256 の画像をわざわざ 512 に広げるのか</a><span>画像の符号器が 32×32 パッチで学習してあるから。その代わり計算の 73% を画像が食う。</span></li>
+    <li><a href="/kouzou#state">なぜロボットの状態を、VLM の側に 1 トークンで入れるのか</a><span>専門家の側に入れるより成功率が高い（表 11）。</span></li>
+    <li><a href="/kouzou#width">なぜ専門家の幅は VLM の 0.75 倍なのか</a><span>速さとの釣り合い。ただし論文の表 9 は 0.5 倍のほうが高く、読み方に注意が要る。</span></li>
+    <li><a href="/kouzou#lmhead">なぜ 4.5 億のうち 4,700 万は使われないのか</a><span>語の予測に使う頭（lm_head）が、行動を作るときは一度も呼ばれない。</span></li>
+    <li><a href="/nagare#why">なぜ行動を回帰で当てず、雑音から作るのか</a><span>右からも左からも回れる場面で、平均を当てると真ん中の障害物にぶつかる。</span></li>
+    <li><a href="/nagare#beta">なぜ学習の時刻 τ を一様でなく、ベータ分布から引くのか</a><span>難しいのは雑音の多い側。そこを 65% の割合で練習する。</span></li>
+    <li><a href="/nagare#steps">なぜ 10 歩なのか。1 歩ではだめなのか</a><span>1 歩だと、理屈の上では平均（回帰の答え）になる。手元の実測では 10 歩で 50 歩の答えとほぼ同じ。</span></li>
+    <li><a href="/chuui#interleave">なぜ交差注意と自己注意を 1 層おきに置くのか</a><span>交差注意だけ 79.0、自己注意だけ 74.5、交互で 85.5（表 6）。</span></li>
+    <li><a href="/chuui#causal">なぜ行動どうしは「自分より前」だけを見るのか</a><span>双方向にすると下がる（表 7）。実装の「自己注意」の層は VLM も見ている。</span></li>
+    <li><a href="/chuui#cache">なぜ 10 回くり返しても重くないのか</a><span>VLM の 177 トークンは 1 回だけ計算して取っておき、毎回は 50 トークンだけ通す。</span></li>
+    <li><a href="/jikken#kotoba">なぜ指示の物の名前を変えても、同じ物を運ぶのか</a><span>LIBERO-Object では並べ方を見れば課題が分かる。文の形には反応するが、物の名前は読んでいない。</span></li>
+    <li><a href="/hidouki#chunk">なぜ 1 歩ずつではなく、50 歩まとめて出すのか</a><span>1 歩ずつでは 50.0%、10 歩で 84.0%（表 12）。ただし 50 歩を全部やり切ると下がる（表 13）。</span></li>
+    <li><a href="/hidouki#async">なぜ動かしながら次を考えるのか（非同期推論）</a><span>同期だと、考えている間ロボットが止まる。残りが g·n 歩になったら次を頼む。</span></li>
+    <li><a href="/data#community">なぜ研究所のデータではなく、個人が集めたデータなのか</a><span>同じ安いロボットで、ばらばらの部屋と作業。事前学習で実機の平均が 51.7 → 78.3。</span></li>
+    <li><a href="/suiron#launch">なぜ GPU なのに 1 歩 10 ms もかかるのか</a><span>計算は 0.2 ms ぶん。1 回の推論で 14,251 個のカーネルを起動する待ち時間。compile で 130 → 34 ms。</span></li>
+    <li><a href="/suiron#steps">なぜ歩数を 10 から 1 に減らしても、思ったほど速くならないのか</a><span>画像と VLM の 1 回分が残るから。compile した GPU で 1.7 倍、CPU で 1.5 倍にしかならない。</span></li>
+  </ol>
+</section>
+
+<section id="pages">
+  <h2><span class="no">05</span>ページの順</h2>
+  <dl class="pages">
+    <dt><span class="n">01</span><a href="/kouzou">構造</a></dt><dd>VLM の層を捨てる、画像 64 トークン、状態の入れ方、専門家の幅、パラメータの内訳（実測）。</dd>
+    <dt><span class="n">02</span><a href="/nagare">フローマッチング</a></dt><dd>なぜ回帰でなく雑音から作るのか。式（実装の向き）、時刻の分布と埋め込み、歩数。2 つの道の分かれ道で試すおもちゃつき。</dd>
+    <dt><span class="n">03</span><a href="/chuui">注意のつなぎ方</a></dt><dd>交差注意と自己注意、因果マスク、層ごとの K・V、KV キャッシュ。マスクの図。</dd>
+    <dt><span class="n">04</span><a href="/jikken">学習済みの重みで試す</a></dt><dd>公開の SmolVLA を LIBERO で動かし、雑音から行動ができる 10 歩、種の違い、注意の行き先、指示の文を変えたときをブラウザで見る。</dd>
+    <dt><span class="n">05</span><a href="/hidouki">行動の塊と非同期推論</a></dt><dd>塊の長さ、使い切る歩数、同期と非同期、しきい値 g の条件。待ち行列のシミュレータつき。</dd>
+    <dt><span class="n">06</span><a href="/data">データと学習</a></dt><dd>コミュニティのデータ、指示の付け直し、カメラの並び、学習の設定、結果と限界。</dd>
+    <dt><span class="n">07</span><a href="/suiron">推論と実装</a></dt><dd>RTX 5070 と CPU での時間の内訳、カーネルの起動待ち、歩数と時間、torch.compile。LeRobot の読みどころと、論文と実装の違いの一覧。</dd>
+    <dt><span class="n">08</span><a href="/bunken">読む順と文献</a></dt><dd>ACT・Diffusion Policy → フローマッチング → π0 → SmolVLA、その後の RTC と LIBERO の検証。</dd>
+  </dl>
+</section>
+
+<section id="rules">
+  <h2><span class="no">06</span>このノートの決まり</h2>
+  <ul class="kp">
+    <li>論文は arXiv の v1（2025 年 6 月 2 日）で読みます。式・表の番号は論文のものです。</li>
+    <li>実装は LeRobot 0.7.1（公開されている版）の <code>SmolVLAPolicy</code>・<code>VLAFlowMatching</code>・<code>SmolVLMWithExpertModel</code> で確かめます。論文に書いてなくて実装で決まっていることは「実装では」と書き分けます。論文と実装が食い違うところは、両方を書きます。</li>
+    <li>重みは公開の <code>lerobot/smolvla_libero</code>（LIBERO で仕上げたもの）を使います。「手元で測った」数字は RTX 5070（12 GB）・PyTorch 2.15 で測ったものです。</li>
+    <li>数式の例の数値と、パラメータ数・計算量の手計算は、スクリプトで出してから載せています。</li>
+  </ul>
+</section>
+</article>

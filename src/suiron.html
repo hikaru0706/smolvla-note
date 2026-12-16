@@ -1,0 +1,108 @@
+<!--title: 推論と実装：RTX 5070 と CPU での時間の内訳、論文と実装の違い-->
+<!--desc: 公開の SmolVLA の推論の時間を、RTX 5070（そのまま・torch.compile）と CPU（Ryzen 7 7700）で部品ごとに測った。なぜ GPU なのに 1 歩 10 ms かかるのか（カーネルの起動待ち）、なぜ歩数を 10 から 1 に減らしても思ったほど速くならないのか。LeRobot 0.7.1 の読みどころと、論文と実装の違いの一覧。-->
+<div class="hero">
+  <p class="eyebrow">推論と実装 ・ RTX 5070（12 GB）・ Ryzen 7 7700 ・ PyTorch 2.15 ・ LeRobot 0.7.1</p>
+  <h1>推論と実装</h1>
+  <p class="lead">「小さいから速い」は本当か。公開の LIBERO 用の重みで、1 回の推論（行動の塊 1 つ）にかかる時間を部品ごとに測りました。そのうえで、LeRobot の実装をどこから読めばよいかと、論文と実装の違いをまとめます。</p>
+</div>
+
+<nav class="toc"><strong>このページ</strong><ol>
+  <li><a href="#time">時間の内訳</a></li>
+  <li><a href="#launch">なぜ GPU なのに 1 歩 10 ms もかかるのか</a></li>
+  <li><a href="#steps">なぜ歩数を減らしても思ったほど速くならないのか</a></li>
+  <li><a href="#cpu">CPU で動かすと</a></li>
+  <li><a href="#code">LeRobot の読みどころ</a></li>
+  <li><a href="#diff">論文と実装の違い</a></li>
+  <li><a href="#cond">測り方</a></li>
+</ol></nav>
+
+<article>
+<section id="time">
+  <h2><span class="no">01</span>時間の内訳</h2>
+  <p class="src">tools/timing.py（100 回の中央値）。入力は LIBERO と同じ形：256×256 のカメラ 2 台、状態 8、文 48 トークン（うち 13 が本物）</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>部品</th><th class="num">RTX 5070<br>そのまま</th><th class="num">CPU<br>Ryzen 7 7700</th><th class="num">計算量<br>GFLOP</th></tr></thead>
+    <tr><td>画像 1 枚（512 に広げて SigLIP＋つなぎ）</td><td class="num">5.1 ms</td><td class="num">312 ms</td><td class="num">217</td></tr>
+    <tr><td>前置きを作る（画像 2 枚・文・状態の埋め込み）</td><td class="num">10.6 ms</td><td class="num">579 ms</td><td class="num">434</td></tr>
+    <tr><td>VLM の 16 層（177 トークン、K・V を取っておく）</td><td class="num">10.2 ms</td><td class="num">92 ms</td><td class="num">58</td></tr>
+    <tr><td>専門家 1 歩（50 トークン）</td><td class="num">10.3 ms</td><td class="num">35 ms</td><td class="num">11</td></tr>
+    <tr class="me"><td>1 回の推論（10 歩）</td><td class="num">130 ms</td><td class="num">1,103 ms</td><td class="num">598</td></tr>
+    <tr><td>1 回の推論（10 歩）、<code>torch.compile</code></td><td class="num">34 ms</td><td class="num">—</td><td class="num"></td></tr>
+  </table></div>
+  <p>GPU のメモリは、重み 865 MiB、推論中の最大 940 MiB でした。<b>1 GB 弱で動く</b>ので、小さな GPU や組み込みの機械にも載ります。</p>
+  <p>二つの機械で、重い所が違うことに注意してください。CPU では計算量どおり画像の側が一番重く（前置きを作る部分が 10 歩の推論の 52%）、GPU をそのまま使うと、計算量では 18% の専門家の 10 歩が、時間では 8 割（103 ms）を占めます。この食い違いが、次の 2 つの問いです。</p>
+</section>
+
+<section id="launch">
+  <h2><span class="no">02</span><span class="q">問</span>なぜ GPU なのに 1 歩 10 ms もかかるのか</h2>
+  <p class="src">tools/profile_step.py（torch.profiler で、GPU が計算した時間とカーネルの数を数えたもの）</p>
+  <p>専門家の 1 歩は 10.6 GFLOP です。RTX 5070 の bf16 の行列計算は毎秒 60 兆回ほどなので、計算だけなら 0.2 ms で終わるはずです。ところが 10 ms かかっています。</p>
+  <p>プロファイラで数えると、1 回の推論（10 歩）で GPU が起動したカーネルは <b>14,251 個</b>、GPU が実際に計算していた時間は合わせて <b>36 ms</b> でした。推論全体の 130 ms のうち、<b>GPU が働いているのは 3 割弱</b>で、残りは Python が次の小さなカーネルを起動するのを GPU が待っている時間です。1 歩あたりにすると、約 1,240 個のカーネルで、GPU の計算は 2.4 ms。16 層それぞれで、正規化・型の変換・位置の回転・注意・MLP を細かい演算に分けて順に起動しているためです。</p>
+  <p>だから、ここを速くするのは「計算を減らすこと」ではなく「起動の回数を減らすこと」です。<code>torch.compile</code>（LeRobot の既定は <code>max-autotune</code>）で演算をまとめると、10 歩の推論は <b>130 → 34 ms</b>（3.8 倍）になりました。34 ms は、そのまま動かしたときの GPU の計算時間の合計（36 ms）とほぼ同じで、起動待ちがほぼ消えたことを示しています。</p>
+  <p>代わりに、最初の 1 回のコンパイルに <b>4 分</b>（239 秒）かかりました。歩数（<code>num_steps</code>）やバッチの大きさを変えるとコンパイルし直しです。RTX 5070 は SM が 48 個なので、行列の掛け算の自動調整（<code>max_autotune_gemm</code>）は「SM が足りない」として使われませんでした。</p>
+</section>
+
+<section id="steps">
+  <h2><span class="no">03</span><span class="q">問</span>なぜ歩数を 10 から 1 に減らしても、思ったほど速くならないのか</h2>
+  <div class="tablewrap"><table>
+    <thead><tr><th>歩数</th><th class="num">1</th><th class="num">2</th><th class="num">5</th><th class="num">10</th><th class="num">20</th></tr></thead>
+    <tr><td>RTX 5070 そのまま（ms）</td><td class="num">32.5</td><td class="num">41.9</td><td class="num">73.5</td><td class="num">129.9</td><td class="num">234.2</td></tr>
+    <tr><td>RTX 5070 compile（ms）</td><td class="num">20.5</td><td class="num"></td><td class="num"></td><td class="num">34.2</td><td class="num"></td></tr>
+    <tr><td>CPU（ms、5 回の中央値）</td><td class="num">748</td><td class="num">849</td><td class="num">826</td><td class="num">1,103</td><td class="num">1,471</td></tr>
+  </table></div>
+  <p>そのままの GPU では、時間はほぼ「22 ms＋1 歩 10.6 ms」の直線で、10 歩 → 1 歩で 4.0 倍速くなります。ところが <b>compile すると 1.7 倍、CPU では 1.5 倍</b>にしかなりません。歩数で減るのは専門家の分だけで、<b>画像の符号器と VLM の 1 回分は、歩数によらず残る</b>からです。起動待ちが消えて計算量どおりの時間に近づくほど、計算量の 8 割を占める前置き（画像 434＋VLM 58 GFLOP）が目立ちます。</p>
+  <p>そして <a href="/nagare#steps">フロー 07</a> で見たとおり、1 歩は理屈の上では回帰と同じ平均を出します。歩数を削って得られる時間は小さく、失うものは分布から引く力です。<b>速くしたいなら、歩数より先に画像の側（枚数・大きさ）と起動の回数を見る</b>のが順番です。</p>
+</section>
+
+<section id="cpu">
+  <h2><span class="no">04</span>CPU で動かすと</h2>
+  <p>論文は「CPU でも動かせる」と書いています。8 スレッドの Ryzen 7 7700 で、1 回の推論は <b>1.1 秒</b>でした。同期で 50 歩の塊を使い切る（30 fps なら 1.7 秒）たびに、ロボットは 1.1 秒止まることになります。</p>
+  <p><a href="/hidouki#cond">非同期 04</a> の条件に入れると、ℓ = 1.1 秒・n = 50・30 fps で、止まらないためには <b>g ≥ 0.66</b>。塊の 3 分の 1 を使ったら次を頼み続ければ、CPU でも止まらずに動けます。1 歩にしても 0.75 秒（g ≥ 0.45）で、画像の符号器の 0.6 秒が残ります。CPU で使うなら、非同期にするのが前提です。</p>
+</section>
+
+<section id="code">
+  <h2><span class="no">05</span>LeRobot の読みどころ</h2>
+  <p class="src">lerobot 0.7.1：policies/smolvla/・policies/common/</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>場所</th><th>見るところ</th></tr></thead>
+    <tr><td><code>configuration_smolvla.py</code></td><td>塊 50・実行 <code>n_action_steps</code>・歩数 10・最大 32 次元・文 48・画像 512・<code>num_vlm_layers=16</code>・<code>self_attn_every_n_layers=2</code>・<code>expert_width_multiplier=0.75</code></td></tr>
+    <tr><td><code>SmolVLAPolicy.select_action</code></td><td>塊を作って待ち行列に入れ、空になるまで 1 つずつ返す（<code>n_action_steps</code> 個使ったら次を推論）</td></tr>
+    <tr><td><code>SmolVLAPolicy.prepare_images</code></td><td>512 に広げて詰め物、[0,1] → [−1,1]（<a href="/kouzou#upscale">構造 03</a>）</td></tr>
+    <tr><td><code>VLAFlowMatching.embed_prefix</code>・<code>embed_suffix</code></td><td>トークンの並びと 0/1 のマスクの列、時刻の埋め込みと行動をつなぐ MLP（<a href="/chuui#mask">注意 03</a>・<a href="/nagare#time">フロー 06</a>）</td></tr>
+    <tr><td><code>VLAFlowMatching.forward</code></td><td>学習の損失。<code>make_flow_matching_inputs</code> で \(\bx_\tau\) と目標 \(\beps-\bA\) を作る</td></tr>
+    <tr><td><code>VLAFlowMatching.sample_actions</code>・<code>denoise_step</code></td><td>前置きを 1 回通して K・V を取っておき、10 歩たどる。自己注意の層が足した K・V を毎歩切り落とす（<a href="/chuui#cache">注意 06</a>）</td></tr>
+    <tr><td><code>SmolVLMWithExpertModel.__init__</code></td><td>VLM の層を 16 に切る、専門家の設定（幅・中間）、交差注意の層の K・V の写像を作り直す</td></tr>
+    <tr><td><code>forward_attn_layer</code>・<code>forward_cross_attn_layer</code></td><td>自己注意の層（前置きと行動を 1 列にする）と交差注意の層（VLM の K・V を写し直す）（<a href="/chuui#implsa">注意 04</a>）</td></tr>
+    <tr><td><code>common/flow_matching.py</code></td><td><code>FlowConvention</code>（向き）、<code>sample_time_beta</code>、<code>euler_integrate</code>（RTC もここから）</td></tr>
+    <tr><td><code>common/vla_utils.py</code></td><td><code>make_att_2d_masks</code>（累積和の規則）、<code>create_sinusoidal_pos_embedding</code></td></tr>
+  </table></div>
+</section>
+
+<section id="diff">
+  <h2><span class="no">06</span>論文と実装の違い</h2>
+  <p>このノートで見つけた食い違いをまとめます。どれも、論文だけを読んで実装しようとすると引っかかる所です。</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>項目</th><th>論文</th><th>実装・公開の重み</th></tr></thead>
+    <tr><td>フローの向き</td><td>混ぜ方 \(\tau\bA+(1-\tau)\beps\) と速度 \(\beps-\bA\) が食い違う</td><td>\(\tau=1\) が雑音、速度 \(\beps-\bA\) でそろっている（<a href="/nagare#eq">フロー 02</a>）</td></tr>
+    <tr><td>「自己注意」の層</td><td>行動どうしが見合う</td><td>同じ層の前置き 177 トークンも見る（<a href="/chuui#implsa">注意 04</a>）</td></tr>
+    <tr><td>VLM の特徴</td><td>式では \(N\) 層目の特徴</td><td>層ごとの K・V（図 1 と同じ）</td></tr>
+    <tr><td>学習する所</td><td>専門家だけ（VLM は固定）</td><td>公開の LIBERO 用は全部（画像の符号器も）（<a href="/data#train">データ 04</a>）</td></tr>
+    <tr><td>LIBERO の学習</td><td>VLM から 100,000 歩 × 64</td><td><code>smolvla_base</code> から 25,000 歩 × 32</td></tr>
+    <tr><td>シミュレーションの実行</td><td>1 歩ごとに考え直す</td><td><code>n_action_steps=10</code></td></tr>
+    <tr><td>大きさ</td><td>4.5 億</td><td>うち 4,700 万（語彙の頭）は使われない（<a href="/kouzou#lmhead">構造 07</a>）</td></tr>
+    <tr><td>非同期推論</td><td>RobotClient / PolicyServer、しきい値 g</td><td><code>remote_inference</code>、残りの秒数で決め、往復時間で下限を自動で守る（<a href="/hidouki#impl">非同期 07</a>）</td></tr>
+  </table></div>
+  <p>論文の中の食い違いもあります。表 9（幅 0.75 倍が 0.5 倍より低い）と本文、表 11（自己注意の 2 行）と本文、表 1 の説明文（エピソードとフレーム）、そして表 8〜13 の基準の行が同じ数字であること（基準は完成品とは別の設定）。<a href="/kouzou">構造</a>のページに書きました。</p>
+</section>
+
+<section id="cond">
+  <h2><span class="no">07</span>測り方</h2>
+  <ul class="kp">
+    <li>重みは <code>lerobot/smolvla_libero</code> を bf16 のまま（CPU でも bf16）。LeRobot 0.7.1、PyTorch 2.15（CUDA 13.2）。</li>
+    <li>入力は乱数で、形だけ LIBERO と同じ（時間は形で決まる）。<code>torch.inference_mode</code>、前後で <code>torch.cuda.synchronize</code>。</li>
+    <li>GPU はウォームアップ 20 回の後の 100 回の中央値、CPU は 1 回の後の 5 回の中央値（CPU は回によって 1 割ほど揺れます）。compile は最初の 3 回を捨てた後の 100 回。</li>
+    <li>前処理（正規化・文の分かち書き）と後処理、シミュレータの時間は入れていません。<code>prepare_images</code>（GPU で 0.08 ms）だけ別に測りました。</li>
+    <li>カーネルの数と GPU の計算時間は、別の回にプロファイラをかけて数えました（プロファイラをかけると全体の時間は延びるので、時間の表には使っていません）。</li>
+  </ul>
+</section>
+</article>

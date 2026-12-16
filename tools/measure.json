@@ -1,0 +1,186 @@
+{
+ "dtypes": {
+  "torch.bfloat16": 446772624,
+  "torch.float32": 3273552
+ },
+ "params": {
+  "vision_encoder": 86433024,
+  "connector": 11796480,
+  "embed_tokens": 47308800,
+  "text_layers": 157317120,
+  "text_norm": 960,
+  "lm_head": 47308800,
+  "expert_sa_layers": 50146560,
+  "expert_ca_layers": 48098560,
+  "expert_norm": 720,
+  "state_proj": 31680,
+  "action_in_proj": 23760,
+  "action_out_proj": 23072,
+  "action_time_mlp": 1556640,
+  "other": 0
+ },
+ "total": 450046176,
+ "expert_total": 99849312,
+ "text_layer_one": 9832320,
+ "expert_sa_one": 6268320,
+ "expert_ca_one": 6012320,
+ "expert_shapes": {
+  "sa": {
+   "q_proj": [
+    960,
+    720
+   ],
+   "k_proj": [
+    320,
+    720
+   ],
+   "v_proj": [
+    320,
+    720
+   ],
+   "o_proj": [
+    720,
+    960
+   ]
+  },
+  "ca": {
+   "q_proj": [
+    960,
+    720
+   ],
+   "k_proj": [
+    320,
+    320
+   ],
+   "v_proj": [
+    320,
+    320
+   ],
+   "o_proj": [
+    720,
+    960
+   ]
+  },
+  "mlp": {
+   "gate_proj": [
+    2048,
+    720
+   ],
+   "up_proj": [
+    2048,
+    720
+   ],
+   "down_proj": [
+    720,
+    2048
+   ]
+  }
+ },
+ "vlm_text": {
+  "hidden": 960,
+  "inter": 2560,
+  "heads": 15,
+  "kv": 5,
+  "head_dim": 64,
+  "vocab": 49280,
+  "layers_kept": 16,
+  "layers_orig": 32,
+  "rope": "{'rope_theta': 100000, 'rope_type': 'default'}"
+ },
+ "expert": {
+  "hidden": 720,
+  "inter": 2048,
+  "heads": 15,
+  "kv": 5,
+  "head_dim": 64,
+  "layers": 16,
+  "sa_layers": [
+   0,
+   2,
+   4,
+   6,
+   8,
+   10,
+   12,
+   14
+  ],
+  "ca_layers": [
+   1,
+   3,
+   5,
+   7,
+   9,
+   11,
+   13,
+   15
+  ]
+ },
+ "vision": {
+  "hidden": 768,
+  "layers": 12,
+  "heads": 12,
+  "image": 512,
+  "patch": 16,
+  "inter": 3072,
+  "scale_factor": 4
+ },
+ "connector_shapes": {
+  "modality_projection.proj.weight": [
+   960,
+   12288
+  ]
+ },
+ "flow_shapes": {
+  "vision_out": [
+   1,
+   1024,
+   768
+  ],
+  "connector_out": [
+   1,
+   64,
+   960
+  ]
+ },
+ "config": {
+  "chunk_size": 50,
+  "n_action_steps": 10,
+  "num_steps": 10,
+  "max_state_dim": 32,
+  "max_action_dim": 32,
+  "tokenizer_max_length": 48,
+  "num_vlm_layers": 16,
+  "self_attn_every_n_layers": 2,
+  "expert_width_multiplier": 0.75,
+  "min_period": 0.004,
+  "max_period": 4.0,
+  "attention_mode": "cross_attn",
+  "train_expert_only": false,
+  "freeze_vision_encoder": false,
+  "pad_language_to": "max_length",
+  "resize_imgs_with_padding": [
+   512,
+   512
+  ],
+  "input_features": {
+   "observation.state": [
+    8
+   ],
+   "observation.images.camera1": [
+    3,
+    256,
+    256
+   ],
+   "observation.images.camera2": [
+    3,
+    256,
+    256
+   ]
+  },
+  "output_features": {
+   "action": [
+    7
+   ]
+  }
+ }
+}

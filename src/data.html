@@ -1,0 +1,99 @@
+<!--title: データと学習：なぜ個人が集めたデータで事前学習するのか-->
+<!--desc: SmolVLA のデータと学習を「なぜ」の問いで読む。なぜ研究所ではなく個人が安いロボットで集めた 481 のデータで事前学習するのか（表 1・表 5）、なぜ指示の文を VLM で作り直し、カメラの名前をそろえるのか。論文の学習の設定と、公開の LIBERO 用の重みの設定の違い、結果の表と論文の挙げる限界。-->
+<div class="hero">
+  <p class="eyebrow">データと学習 ・ 論文 3.2 節・4.3 節・表 1〜5・5.1 節</p>
+  <h1>データと学習</h1>
+  <p class="lead">SmolVLA のもう一つの特徴は、事前学習のデータです。大きな研究所が集めた揃ったデータではなく、個人が自宅や大学で、同じ安いロボット（SO-100）を使って集め、Hugging Face に公開したデータを使います。量は他の VLA より 1 桁少ない。それでも効くのか、効かせるために何をしたのかを見ます。</p>
+</div>
+
+<nav class="toc"><strong>このページ</strong><ol>
+  <li><a href="#community">なぜ個人が集めたデータなのか</a></li>
+  <li><a href="#annotate">なぜ指示の文を作り直すのか</a></li>
+  <li><a href="#camera">なぜカメラの名前をそろえるのか</a></li>
+  <li><a href="#train">学習の設定（論文と公開の重み）</a></li>
+  <li><a href="#results">結果の表</a></li>
+  <li><a href="#limits">論文の挙げる限界</a></li>
+</ol></nav>
+
+<article>
+<section id="community">
+  <h2><span class="no">01</span><span class="q">問</span>なぜ研究所のデータではなく、個人が集めたデータなのか</h2>
+  <p class="src">論文 3.2 節・表 1・表 5</p>
+  <p>ロボットのデータは、言葉や画像に比べて桁違いに少なく、しかもロボットの形・センサ・制御の周期・データの形式がばらばらです。論文はこれを、GR00T N1 の論文の言い方を借りて「データの島」と呼んでいます。島どうしをつなぐのが難しいので、量を集めても一つのモデルに食べさせにくい。</p>
+  <p>SmolVLA が目を付けたのは、<b>同じ安いロボットと同じライブラリ（LeRobot）で集められた、個人のデータ</b>です。ロボットの形とデータの形式はそろっていて、部屋・物・カメラの位置・作業はばらばら。研究所の決まった手順のデータより雑ですが、そのぶん現実の多様さを含んでいます。</p>
+  <div class="tablewrap"><table>
+    <caption>表 1（事前学習のデータ）と、手元の換算</caption>
+    <thead><tr><th>データの数</th><th class="num">エピソード</th><th class="num">フレーム</th><th class="num">時間（30 fps と仮定）</th></tr></thead>
+    <tr><td class="num">481</td><td class="num">22,900</td><td class="num">10,600,000</td><td class="num">約 98 時間</td></tr>
+  </table></div>
+  <p>1 エピソードは平均 463 フレーム（30 fps なら 15 秒）。π0 の事前学習が約 1 万時間なので、<b>およそ 100 分の 1</b> です（論文は fps を書いていないので、時間は仮定の上の換算です）。論文の限界の節は、OpenVLA の約 100 万エピソードとも比べ、「1 桁以上少ない」と書いています。</p>
+  <div class="tablewrap"><table>
+    <caption>表 5（実機 SO-100 の成功率 %）。コミュニティのデータでの事前学習の効き目</caption>
+    <thead><tr><th>学習</th><th class="num">事前学習</th><th class="num">Pick-Place</th><th class="num">Stacking</th><th class="num">Sorting</th><th class="num">平均</th></tr></thead>
+    <tr><td>作業ごとに別のモデル</td><td class="num">なし</td><td class="num">55</td><td class="num">45</td><td class="num">20</td><td class="num">40.0</td></tr>
+    <tr><td>3 作業を 1 つのモデルで</td><td class="num">なし</td><td class="num">80</td><td class="num">40</td><td class="num">35</td><td class="num">51.7</td></tr>
+    <tr class="me"><td>3 作業を 1 つのモデルで</td><td class="num">あり</td><td class="num">75</td><td class="num">90</td><td class="num">70</td><td class="num">78.3</td></tr>
+  </table></div>
+  <p>事前学習で 51.7 → 78.3。量が少なくても、<b>同じロボットで集めた多様なデータ</b>は、仕上げの学習の土台として効く、という結果です。</p>
+  <aside class="side"><b>注</b>表 1 の説明文は「約 1,000 万エピソード」と書いていますが、表の数字では 1,000 万はフレームで、エピソードは 2.3 万です。</aside>
+</section>
+
+<section id="annotate">
+  <h2><span class="no">02</span><span class="q">問</span>なぜ指示の文を作り直すのか</h2>
+  <p class="src">論文 3.2 節「Task annotation with VLM」・付録 A.1</p>
+  <p>個人のデータには、指示の文の質の問題がありました。<code>task desc</code> のような書きかけのまま、“Hold” “Up” のように短すぎるもの、そもそも文がないもの。VLA は指示の文を入力に取るので、文が当てにならないと、言葉と動きを結びつける学習ができません。</p>
+  <p>そこで、既製の VLM（Qwen2.5-VL-3B-Instruct）に、データごとに代表のフレームと元の指示を見せて、<b>「何をしているかを短い動作の文で」</b>書き直させました。人の手で付け直すには 481 のデータは多すぎますが、VLM なら一晩で終わります。</p>
+  <p>ただし、文を整えても、学習で言葉を使う必要がなければ、モデルは言葉を使いません。<a href="/jikken#kotoba">実験 03</a> で見たように、LIBERO で仕上げた重みは物の名前を読んでいませんでした。<b>言葉に従わせるには、同じ場面で違う指示を与えるデータ</b>が要ります。</p>
+</section>
+
+<section id="camera">
+  <h2><span class="no">03</span><span class="q">問</span>なぜカメラの名前をそろえるのか</h2>
+  <p class="src">論文 3.2 節「Camera viewpoint normalization」、LeRobot の rename_observations_processor</p>
+  <p>個人のデータでは、カメラの名前の付け方もばらばらです。<code>images.laptop</code> という名前のカメラが、データによって上から・横から・手首から写していたりします。SmolVLA はカメラを名前でなく<b>入力の順番</b>で区別するので（画像のトークンは 1 枚目・2 枚目…と並ぶだけ）、順番がばらばらだと、「1 枚目が上からの絵」という約束が学べません。論文も、順番をそろえないと事前学習に悪いことを確かめています。</p>
+  <p>そこで、すべてのカメラを手で「上・手首・横」に分け、この順に <code>OBS_IMAGE_1</code>・<code>OBS_IMAGE_2</code>・<code>OBS_IMAGE_3</code> と付け直しました。LIBERO 用の重みもこの約束に沿っていて、LIBERO の前のカメラ（<code>image</code>）を <code>camera1</code> に、手首のカメラ（<code>image2</code>）を <code>camera2</code> に付け替えてから入れます。<b>付け替えを間違えても、エラーにはならず、ただ成功率が落ちます</b>。自分のロボットで使うときに一番はまりやすい所です。</p>
+</section>
+
+<section id="train">
+  <h2><span class="no">04</span>学習の設定（論文と公開の重み）</h2>
+  <p class="src">論文 4.3 節、lerobot/smolvla_libero の train_config.json</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th></th><th>論文の事前学習</th><th>論文の LIBERO</th><th>公開の smolvla_libero</th></tr></thead>
+    <tr><td>始めの重み</td><td>SmolVLM2（VLM だけ）</td><td>SmolVLM2（ロボットの事前学習なし）</td><td><b>smolvla_base</b>（事前学習済み）</td></tr>
+    <tr><td>学習する所</td><td>専門家だけ（VLM は固定）</td><td>専門家だけ</td><td><b>全部</b>（画像の符号器も）</td></tr>
+    <tr><td>歩数 × バッチ</td><td>200,000 × 256（GPU 4 枚）</td><td>100,000 × 64</td><td>25,000 × 32</td></tr>
+    <tr><td>学習率</td><td colspan="3">AdamW（β = 0.9, 0.95）、1e-4 から余弦で 2.5e-6 へ。ウォームアップは論文 100 歩、公開の重み 1,000 歩</td></tr>
+    <tr><td>見たサンプル</td><td>5,120 万（約 4.8 周）</td><td>640 万</td><td>80 万（273,465 フレームを約 2.9 周）</td></tr>
+  </table></div>
+  <p>公開の LIBERO 用の重みは、論文の表 2 の SmolVLA（ロボットの事前学習なし、VLM 固定）とは<b>別の作り方</b>です。事前学習済みの <code>smolvla_base</code> から、VLM も含めて全部を、論文の 8 分の 1 のサンプル数で仕上げています。表 2 の数字をこの重みで再現しようとするときは、この違いに注意が要ります。</p>
+  <p>学習を速くするために、bf16 と <code>torch.compile</code> を使い、系列の長さとバッチの大きさを固定しています（形が変わるとコンパイルし直しになるため。足りない分のフレームは捨てる）。プロジェクト全体で約 3 万 GPU 時間を使ったとあります。</p>
+</section>
+
+<section id="results">
+  <h2><span class="no">05</span>結果の表</h2>
+  <p class="src">論文 表 2・表 4</p>
+  <div class="tablewrap"><table>
+    <caption>表 2 の Meta-World（成功率 %）</caption>
+    <thead><tr><th>モデル</th><th class="num">ロボットで事前学習</th><th class="num">Easy</th><th class="num">Medium</th><th class="num">Hard</th><th class="num">Very Hard</th><th class="num">平均</th></tr></thead>
+    <tr><td>Diffusion Policy</td><td class="num">なし</td><td class="num">23.1</td><td class="num">10.7</td><td class="num">1.9</td><td class="num">6.1</td><td class="num">10.5</td></tr>
+    <tr><td>TinyVLA</td><td class="num">なし</td><td class="num">77.6</td><td class="num">21.5</td><td class="num">11.4</td><td class="num">15.8</td><td class="num">31.6</td></tr>
+    <tr><td>π0（3.5B）</td><td class="num">あり</td><td class="num">71.8</td><td class="num">48.2</td><td class="num">41.7</td><td class="num">30.0</td><td class="num">47.9</td></tr>
+    <tr class="me"><td>SmolVLA（0.45B）</td><td class="num">なし</td><td class="num">82.5</td><td class="num">41.8</td><td class="num">45.0</td><td class="num">60.0</td><td class="num">57.3</td></tr>
+  </table></div>
+  <p>実機では、SO-101（SO-100 の改良版）で、学習のときと違う位置に物を置いたとき 50%（ACT 40%）、同じ位置なら 90%（ACT 70%）でした（表 4）。LIBERO の数字は <a href="/#numbers">トップ 03</a> にあります。</p>
+  <p>どの表も、1 つの設定を 1 回学習した結果です。<a href="/kouzou#width">構造 05</a> で計算したとおり、LIBERO の 400 回の評価でも差の標準誤差は約 3 ポイントあり、数ポイントの差は順位を決めるには足りません。</p>
+</section>
+
+<section id="limits">
+  <h2><span class="no">06</span>論文の挙げる限界</h2>
+  <p class="src">論文 5.1 節</p>
+  <ul class="kp">
+    <li><b>ロボットが 1 種類（SO-100）</b>。別のロボットに仕上げられることは示したが（表 4）、いろいろなロボットのデータで事前学習しないと、新しいロボットへの汎化は弱いだろう。</li>
+    <li><b>データが少ない</b>（2.3 万エピソード）。</li>
+    <li><b>VLM の選び方</b>。SmolVLM2 は主に文書の読み取りや OCR で学習されたもので、ロボットに向いているかは分からない。</li>
+    <li><b>ロボットのデータと一般の画像・言葉のデータを一緒に学習していない</b>。一緒に学習すれば、指示に従う力が上がるかもしれない。</li>
+    <li><b>短い作業が中心</b>。長い手順には、階層的な方策が要るかもしれない。</li>
+    <li><b>模倣学習だけ</b>。強化学習で伸ばす余地がある。</li>
+  </ul>
+  <p>4 つ目の「指示に従う力」は、<a href="/jikken#kotoba">実験 03</a> の結果と直接つながっています。その後の π0.5 は、ロボットのデータと Web のデータを一緒に学習する方向に進みました（<a href="/bunken">文献</a>）。</p>
+</section>
+</article>

@@ -1,0 +1,7 @@
+__pycache__/
+.firebase/
+*.log
+# torch.compile・triton のキャッシュ
+tools/.cache/
+# モデルに入った画像の確かめ用（公開しない）
+tools/out_*.png

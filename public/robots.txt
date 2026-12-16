@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://smolvla-note.web.app/sitemap.xml

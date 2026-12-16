@@ -1,0 +1,52 @@
+<!--title: 読む順と文献：SmolVLA の前と後-->
+<!--desc: SmolVLA を読む前後に読む論文の順番。行動の塊（ACT）と拡散で行動を作る（Diffusion Policy）から、フローマッチング、VLA（RT-2・OpenVLA・Octo）、π0・π0.5・GR00T N1、SmolVLM と SigLIP、その後の RTC と LIBERO の検証（LIBERO-PRO・LIBERO-Plus）まで。-->
+<div class="hero">
+  <p class="eyebrow">読む順と文献</p>
+  <h1>読む順と文献</h1>
+  <p class="lead">SmolVLA の論文は、π0 の作りを知っていることを前提に、どこを小さくしたかを書いています。先に読むと楽になる論文と、読んだ後に続けて読む論文を、順番に並べました。</p>
+</div>
+
+<nav class="toc"><strong>このページ</strong><ol>
+  <li><a href="#order">読む順</a></li>
+  <li><a href="#refs">文献の一覧</a></li>
+</ol></nav>
+
+<article>
+<section id="order">
+  <h2><span class="no">01</span>読む順</h2>
+  <ol class="kp">
+    <li><b>行動の塊と、雑音から行動を作ること</b>：ACT（行動の塊）→ Diffusion Policy（拡散で行動を作る、多峰性）。<a href="/hidouki#chunk">非同期 01</a> と <a href="/nagare#why">フロー 01</a> の元になる考え。</li>
+    <li><b>フローマッチング</b>：Lipman ほか（フローマッチング）と Liu ほか（rectified flow、まっすぐな道）。画像での使い方は SD3（Esser ほか）。π0 が時刻の分布を変えた理由は SD3 の分布との比べ合いで書かれています（<a href="/nagare#beta">フロー 05</a>）。</li>
+    <li><b>VLA</b>：RT-2（VLM に行動を語として出させる）→ Octo・OpenVLA（公開の VLA）→ <b>π0</b>（VLM＋行動の専門家＋フローマッチング）。SmolVLA の作りはほぼ π0 なので、ここが一番大事です。</li>
+    <li><b>SmolVLA の部品</b>：SmolVLM（小さな VLM、ピクセルシャッフル）と SigLIP（画像の符号器）。層を捨てる話は Shukor と Cord。</li>
+    <li><b>SmolVLA</b>（このノート）。</li>
+    <li><b>その後</b>：RTC（非同期で塊をなめらかにつなぐ）、π0.5（Web のデータと一緒に学習）、GR00T N1（交差注意の専門家）。そして LIBERO-PRO・LIBERO-Plus（LIBERO の成功率が言葉に従う力を測っていないこと。<a href="/jikken#kotoba">実験 03</a>）。</li>
+  </ol>
+</section>
+
+<section id="refs">
+  <h2><span class="no">02</span>文献の一覧</h2>
+  <ol class="refs">
+    <li>Shukor, Aubakirova, Capuano, Kooijmans ほか. <i>SmolVLA: A Vision-Language-Action Model for Affordable and Efficient Robotics.</i> arXiv:2506.01844, 2025.</li>
+    <li>Black ほか（Physical Intelligence）. <i>π0: A Vision-Language-Action Flow Model for General Robot Control.</i> arXiv:2410.24164, 2024.</li>
+    <li>Physical Intelligence. <i>π0.5: a Vision-Language-Action Model with Open-World Generalization.</i> arXiv:2504.16054, 2025.</li>
+    <li>Black, Galliker, Levine. <i>Real-Time Execution of Action Chunking Flow Policies</i>（RTC）. arXiv:2506.07339, 2025.</li>
+    <li>Pertsch ほか. <i>FAST: Efficient Action Tokenization for Vision-Language-Action Models.</i> arXiv:2501.09747, 2025.</li>
+    <li>NVIDIA（Bjorck ほか）. <i>GR00T N1: An Open Foundation Model for Generalist Humanoid Robots.</i> arXiv:2503.14734, 2025.</li>
+    <li>Zhao, Kumar, Levine, Finn. <i>Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware</i>（ACT）. arXiv:2304.13705, 2023.</li>
+    <li>Chi ほか. <i>Diffusion Policy: Visuomotor Policy Learning via Action Diffusion.</i> arXiv:2303.04137, 2023.</li>
+    <li>Lipman, Chen, Ben-Hamu, Nickel, Le. <i>Flow Matching for Generative Modeling.</i> arXiv:2210.02747, 2022.</li>
+    <li>Liu, Gong, Liu. <i>Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow.</i> arXiv:2209.03003, 2022.</li>
+    <li>Esser ほか. <i>Scaling Rectified Flow Transformers for High-Resolution Image Synthesis</i>（SD3）. arXiv:2403.03206, 2024.</li>
+    <li>Brohan ほか. <i>RT-2: Vision-Language-Action Models Transfer Web Knowledge to Robotic Control.</i> arXiv:2307.15818, 2023.</li>
+    <li>Octo Model Team. <i>Octo: An Open-Source Generalist Robot Policy.</i> arXiv:2405.12213, 2024.</li>
+    <li>Kim ほか. <i>OpenVLA: An Open-Source Vision-Language-Action Model.</i> arXiv:2406.09246, 2024.</li>
+    <li>Marafioti ほか. <i>SmolVLM: Redefining Small and Efficient Multimodal Models.</i> arXiv:2504.05299, 2025.</li>
+    <li>Zhai, Mustafa, Kolesnikov, Beyer. <i>Sigmoid Loss for Language Image Pre-Training</i>（SigLIP）. arXiv:2303.15343, 2023.</li>
+    <li>Shukor, Cord. <i>Skipping Computations in Multimodal LLMs.</i> arXiv:2410.09454, 2024.</li>
+    <li>Liu ほか. <i>LIBERO: Benchmarking Knowledge Transfer for Lifelong Robot Learning.</i> arXiv:2306.03310, 2023.</li>
+    <li>Zhou ほか. <i>LIBERO-PRO: Towards Robust and Fair Evaluation of Vision-Language-Action Models Beyond Memorization.</i> arXiv:2510.03827, 2025.</li>
+    <li>Fei ほか. <i>LIBERO-Plus: In-depth Robustness Analysis of Vision-Language-Action Models.</i> arXiv:2510.13626, 2025.</li>
+  </ol>
+</section>
+</article>

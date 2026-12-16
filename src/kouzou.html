@@ -1,0 +1,124 @@
+<!--title: 構造：VLM の層を捨て、画像を 64 トークンにし、専門家を細くする-->
+<!--desc: SmolVLA の構造を「なぜ」の問いで読む。なぜ VLM の後ろ半分の層を捨てるのか、なぜ画像 1 枚を 64 トークンにするのか（ピクセルシャッフル）、なぜ 256 の画像を 512 に広げるのか、なぜ状態を VLM 側に入れるのか、なぜ専門家の幅は 0.75 倍か。公開の重みで数えたパラメータの内訳と、使われない語彙の頭 4,700 万。-->
+<div class="hero">
+  <p class="eyebrow">構造 ・ 論文 3.1 節・表 8・表 9・表 11</p>
+  <h1>構造</h1>
+  <p class="lead">SmolVLA の小ささは、一つの大きな工夫ではなく、削れるところを一つずつ削った結果です。このページでは削り方を 6 つの問いに分け、それぞれ論文の表と、公開の重みで数えた数で確かめます。</p>
+</div>
+
+<nav class="toc"><strong>このページ</strong><ol>
+  <li><a href="#skip">なぜ VLM の後ろ半分の層を捨てるのか</a></li>
+  <li><a href="#tokens">なぜ画像 1 枚を 64 トークンにするのか</a></li>
+  <li><a href="#upscale">なぜ 256 の画像を 512 に広げるのか</a></li>
+  <li><a href="#state">なぜ状態を VLM の側に入れるのか</a></li>
+  <li><a href="#width">なぜ専門家の幅は 0.75 倍なのか</a></li>
+  <li><a href="#params">パラメータの内訳（実測）</a></li>
+  <li><a href="#lmhead">なぜ 4,700 万は使われないのか</a></li>
+</ol></nav>
+
+<article>
+<section id="skip">
+  <h2><span class="no">01</span><span class="q">問</span>なぜ VLM の後ろ半分の層を捨てるのか</h2>
+  <p class="src">論文 3.1 節「Faster inference through layer skipping」・表 8</p>
+  <p>土台の SmolVLM-2（約 5 億）は、画像の符号器 SigLIP と、言語モデル SmolLM2（32 層）でできています。SmolVLA は言語モデルの<b>1〜16 層目だけを使い、17〜32 層目を捨てます</b>。理由は 2 つです。</p>
+  <ol class="kp">
+    <li><b>行動に要る特徴は、最後の層にあるとは限らない。</b>言語モデルの最後の層は「次の語を当てる」ために特化しています。ロボットが要るのは「どこに何があるか」で、それは途中の層のほうが残っていることがある、という先行研究（El-Nouby ほか 2024、Bolya ほか 2025）に沿っています。</li>
+    <li><b>計算が半分になる。</b>VLM の層を半分にすると、VLM を通す計算が半分になります。さらに専門家の層の数は VLM に合わせる（1 層ずつ対応させる）ので、専門家の計算も半分になります。</li>
+  </ol>
+  <div class="tablewrap"><table>
+    <caption>表 8（LIBERO の成功率 %。ロボットでの事前学習なし、VLM は固定、専門家だけ学習）</caption>
+    <thead><tr><th>使う層</th><th class="num">Spatial</th><th class="num">Object</th><th class="num">Goal</th><th class="num">Long</th><th class="num">平均</th></tr></thead>
+    <tr><td>前から 8 層</td><td class="num">77</td><td class="num">88</td><td class="num">86</td><td class="num">49</td><td class="num">75.0</td></tr>
+    <tr class="me"><td>前から 16 層</td><td class="num">88</td><td class="num">91</td><td class="num">91</td><td class="num">44</td><td class="num">78.5</td></tr>
+    <tr><td>前から 24 層</td><td class="num">86</td><td class="num">97</td><td class="num">86</td><td class="num">49</td><td class="num">79.5</td></tr>
+    <tr><td>32 層すべて</td><td class="num">89</td><td class="num">94</td><td class="num">85</td><td class="num">53</td><td class="num">80.3</td></tr>
+    <tr><td>1 層おきに 16 層</td><td class="num">84</td><td class="num">90</td><td class="num">83</td><td class="num">45</td><td class="num">75.5</td></tr>
+    <tr><td>小さい VLM（256M）</td><td class="num">86</td><td class="num">83</td><td class="num">75</td><td class="num">59</td><td class="num">75.8</td></tr>
+  </table></div>
+  <p>32 層 → 16 層で失うのは 1.8 ポイントです。そして<b>「小さい VLM を使う」より「大きい VLM の前半を使う」ほうが良い</b>（75.8 対 78.5）。同じ計算量なら、よく学習した深いモデルの途中までのほうが、浅く作り直したモデルより役に立つ、ということです。1 層おきに抜く方法（Shukor と Cord 2024）は、深さは半分でも「前半」より悪い（75.5）。</p>
+  <p>実装では、VLM の重みを全部読み込んでから <code>text_model.layers = layers[:16]</code> で前半だけ残します。手元で数えると、捨てた 16 層は <b>157,317,120 個（1 層 9,832,320）</b>。元の SmolVLM2-500M の 507,482,304 からこれを引き、専門家の 99,849,312 と状態の投影 31,680 を足すと、SmolVLA の合計 <b>450,046,176</b> にぴったり一致します。</p>
+  <aside class="side"><b>注</b>表 8 の「32 層すべて」の行（89・94・85・53）は、表 9〜13 の基準の行と同じ数字です。アブレーションの基準は、完成品（16 層・幅 0.75・交互の注意）とは別の設定だったと読めます。</aside>
+</section>
+
+<section id="tokens">
+  <h2><span class="no">02</span><span class="q">問</span>なぜ画像 1 枚を 64 トークンにするのか</h2>
+  <p class="src">論文 3.1 節「Visual tokens reduction」、transformers の SmolVLMConnector.pixel_shuffle</p>
+  <p>注意の計算は、トークン数の 2 乗で増えます。画像はトークンを一番たくさん作る入力なので、ここを縮めるのが一番効きます。SmolVLM-2 は本来、画像を何枚かの切り抜き（タイル）と全体像に分けて読みますが、SmolVLA は<b>全体像 1 枚だけ</b>にし、さらに<b>ピクセルシャッフル</b>で 64 トークンまで縮めます。</p>
+  <div class="tablewrap" style="margin:0"><figure class="fig" style="min-width:600px">
+    <!--include: fig/shuffle.svg-->
+    <figcaption><b>図 1</b>ピクセルシャッフル（スケール 4）。SigLIP が出す 32×32 のパッチを 4×4 ずつまとめ、16 本の 768 次元のベクトルを 1 本（12,288 次元）につなぐ。それを線形の層（つなぎ、11,796,480 個の重み）で言語モデルの幅 960 に写す。</figcaption>
+  </figure></div>
+  <p>ポイントは、<b>空間の細かさを捨てる代わりに、情報をチャネルの側へ移している</b>ことです。4×4 の範囲の中の位置は、12,288 次元のどこに入っているかで残ります。それを 960 次元に縮めるところで情報は減りますが、どれを残すかは学習で決まります。</p>
+  <p>手元の重みに 0 の画像を通すと、SigLIP の出力は <span class="shape">1024×768</span>、つなぎの出力は <span class="shape">64×960</span> でした。LIBERO のカメラは 2 台なので、画像のトークンは 128 個。文は最大 48 トークン（短い文は空きで詰める）、状態は 1 トークンで、<b>VLM に入るのは合わせて 177 トークン</b>です。</p>
+  <aside class="side"><b>注</b>もしピクセルシャッフルをしないと、画像だけで 2,048 トークン。VLM の注意の計算はおよそ (2,097/177)² ≈ 140 倍になります。</aside>
+</section>
+
+<section id="upscale">
+  <h2><span class="no">03</span><span class="q">問</span>なぜ 256 の画像をわざわざ 512 に広げるのか</h2>
+  <p class="src">論文 4.3 節、設定 resize_imgs_with_padding=(512, 512)、SmolVLAPolicy.prepare_images</p>
+  <p>LIBERO 用の重みは、256×256 のカメラ画像を受け取ります。ところが実装は、それを<b>双線形補間で 512×512 に広げてから</b> SigLIP に入れます。情報は増えないのに、なぜでしょう。</p>
+  <p>SigLIP は 512×512 の画像（32×32 パッチ）で学習してあり、パッチの位置埋め込みも 32×32 個です。ピクセルシャッフルも 32×32 → 8×8 を前提にしています。256 のまま入れると 16×16 パッチになり、位置埋め込みもピクセルシャッフルも合わなくなります。<b>学習済みの部品をそのまま使うための拡大</b>です（論文も「VLM の入力の大きさに合わせるため」と書いています）。</p>
+  <p>この代わりに払うものは小さくありません。行列の掛け算の量を数えると、1 回の推論の約 598 GFLOP のうち<b>画像 2 枚の符号器が約 434 GFLOP（73%）</b>です。VLM の 16 層は約 58、専門家の 10 歩は合わせて約 106 GFLOP。「VLM の層を捨てる」「64 トークンにする」で小さくしたあとでは、一番重いのは画像の符号器です。手元の CPU では、画像 2 枚を通すだけで 10 歩の推論の半分を超えました（<a href="/suiron#time">推論 01</a>）。</p>
+  <p>画素の値は [0, 1] から [−1, 1] に直します（SigLIP の約束）。正方形でない画像は、縦横比を保って縮め、余りを 0 で詰めます（LIBERO は正方形なので詰め物はありません）。</p>
+</section>
+
+<section id="state">
+  <h2><span class="no">04</span><span class="q">問</span>なぜロボットの状態を、VLM の側に 1 トークンで入れるのか</h2>
+  <p class="src">論文 3.1 節・表 11、VLAFlowMatching.embed_prefix</p>
+  <p>LIBERO の状態は 8 次元（手先の位置 3・向き 3〔軸と角度〕・指の開き 2）です。平均と標準偏差で正規化し、32 次元まで 0 で詰め、線形の層（32→960）で <b>1 トークン</b>にして、VLM の入力の最後に置きます。</p>
+  <div class="tablewrap"><table>
+    <caption>表 11（LIBERO の成功率 %）。Prefix＝状態を VLM の側に、Suffix＝状態を専門家の側に入れる</caption>
+    <thead><tr><th>状態</th><th>専門家の注意</th><th class="num">S</th><th class="num">O</th><th class="num">G</th><th class="num">10</th><th class="num">平均</th></tr></thead>
+    <tr class="me"><td>VLM の側</td><td>交差注意</td><td class="num">89</td><td class="num">94</td><td class="num">85</td><td class="num">53</td><td class="num">80.3</td></tr>
+    <tr><td>専門家の側</td><td>交差注意</td><td class="num">86</td><td class="num">82</td><td class="num">78</td><td class="num">47</td><td class="num">73.3</td></tr>
+    <tr><td>VLM の側</td><td>自己注意</td><td class="num">62</td><td class="num">74</td><td class="num">57</td><td class="num">20</td><td class="num">53.3</td></tr>
+    <tr><td>専門家の側</td><td>自己注意</td><td class="num">80</td><td class="num">92</td><td class="num">80</td><td class="num">47</td><td class="num">74.8</td></tr>
+  </table></div>
+  <p>交差注意の専門家では、VLM の側に入れるほうが 7 ポイント高い。状態を VLM に通すと、状態と画像を混ぜた特徴を VLM の層が作り、それを専門家が見られるからだと考えられます。</p>
+  <div class="note"><b>論文と表の食い違い</b>本文は「交差注意でも自己注意でも、VLM の側に入れるほうがかなり良い」と書いていますが、表 11 の自己注意の 2 行は<b>逆</b>です（VLM の側 53.3、専門家の側 74.8）。完成品は交互の注意で、状態は VLM の側に入れています。表の自己注意の行は、完成品の選び方の根拠にはなっていません。</div>
+  <p>実装にはもう一つ細かい決まりがあります。注意のマスクで、<b>画像と文のトークンは状態のトークンを見られません</b>（状態のほうは画像と文を見られます）。画像と文の特徴を、状態に左右されない形で作っておくためで、π0 の実装と同じ書き方です。マスクの全体は <a href="/chuui#mask">注意 03</a> の図にあります。</p>
+</section>
+
+<section id="width">
+  <h2><span class="no">05</span><span class="q">問</span>なぜ専門家の幅は VLM の 0.75 倍なのか</h2>
+  <p class="src">論文 3.1 節・表 9、SmolVLMWithExpertModel.__init__</p>
+  <p>専門家は、SmolLM2 の設定を写して幅だけ変えた 16 層のトランスフォーマーです。幅は 960 × 0.75 = <b>720</b>、MLP の中間は <code>get_intermediate_size</code>（720×2/3×4 を 256 の倍数に切り上げ）で <b>2,048</b>。</p>
+  <p>ところが注意の頭の数と頭の幅は VLM のまま（頭 15 個×64、K と V は 5 組×64）です。だから Q の写像は 720→960、K と V は 720→320 と、入口と出口で幅が変わります。<b>頭の形を VLM とそろえておくと、専門家の K・V を VLM の K・V にそのままつなげられる</b>からです（<a href="/chuui#implsa">注意 03</a>）。交差注意の層では、VLM の K・V（320 次元）を専門家が自分の写像（320→320）で写し直して使います。</p>
+  <div class="tablewrap"><table>
+    <caption>表 9（LIBERO の成功率 %）。専門家の幅（VLM の幅に対する倍率）</caption>
+    <thead><tr><th>幅</th><th class="num">S</th><th class="num">O</th><th class="num">G</th><th class="num">10</th><th class="num">平均</th></tr></thead>
+    <tr><td>×1.00</td><td class="num">87</td><td class="num">96</td><td class="num">90</td><td class="num">56</td><td class="num">82.3</td></tr>
+    <tr class="me"><td>×0.75</td><td class="num">82</td><td class="num">89</td><td class="num">84</td><td class="num">55</td><td class="num">77.5</td></tr>
+    <tr><td>×0.50</td><td class="num">89</td><td class="num">94</td><td class="num">85</td><td class="num">53</td><td class="num">80.3</td></tr>
+    <tr><td>×0.25</td><td class="num">76</td><td class="num">97</td><td class="num">83</td><td class="num">39</td><td class="num">73.8</td></tr>
+  </table></div>
+  <p>本文は「0.75 倍が性能と効率の良い釣り合い」と書きますが、表では <b>0.75 倍（77.5）は 0.5 倍（80.3）より低い</b>のです。ここは表を正しく読む必要があります。LIBERO の評価は 40 課題×10 回＝400 回なので、成功率 80% 前後の標準誤差は約 2.0 ポイント、2 つの設定の差の標準誤差は約 2.8 ポイントです。0.75 と 0.5 の差 2.8 は、ちょうどこの誤差の大きさで、<b>この表だけでは 0.75 と 0.5 の順番は決められません</b>。言えるのは「1.0 が一番高く、0.25 は明らかに下がる」くらいです。</p>
+</section>
+
+<section id="params">
+  <h2><span class="no">06</span>パラメータの内訳（実測）</h2>
+  <p class="src">公開の lerobot/smolvla_libero を読み込んで数えた値（tools/measure.py）</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>部品</th><th class="num">パラメータ</th><th class="num">割合</th><th>行動を作るとき</th></tr></thead>
+    <tr><td>画像の符号器（SigLIP、12 層、幅 768）</td><td class="num">86,433,024</td><td class="num">19.2%</td><td>2 枚ぶん通す</td></tr>
+    <tr><td>つなぎ（12,288→960）</td><td class="num">11,796,480</td><td class="num">2.6%</td><td>通す</td></tr>
+    <tr><td>語の埋め込み表（49,280 語×960）</td><td class="num">47,308,800</td><td class="num">10.5%</td><td>48 行を引くだけ</td></tr>
+    <tr><td>VLM の 16 層（SmolLM2 の前半）</td><td class="num">157,317,120</td><td class="num">35.0%</td><td>177 トークンを 1 回</td></tr>
+    <tr class="me"><td>語彙の頭（lm_head）</td><td class="num">47,308,800</td><td class="num">10.5%</td><td><b>使わない</b></td></tr>
+    <tr><td>専門家の自己注意の層 ×8</td><td class="num">50,146,560</td><td class="num">11.1%</td><td>50 トークンを 10 回</td></tr>
+    <tr><td>専門家の交差注意の層 ×8</td><td class="num">48,098,560</td><td class="num">10.7%</td><td>50 トークンを 10 回</td></tr>
+    <tr><td>時刻と行動を混ぜる MLP</td><td class="num">1,556,640</td><td class="num">0.3%</td><td>10 回</td></tr>
+    <tr><td>状態・行動の入出力の線形</td><td class="num">78,512</td><td class="num">0.0%</td><td></td></tr>
+    <tr class="h"><th>合計</th><th class="num">450,046,176</th><th class="num">100%</th><th></th></tr>
+  </table></div>
+  <p>論文の「450M、うち専門家が約 100M」と一致します（専門家は層・時刻の MLP・入出力を合わせて 99,849,312）。重みは bf16（2 バイト）が 4.47 億、fp32 が 327 万で、GPU の上では 865 MiB でした。fp32 のまま残っているのは、状態・行動の入出力の線形、時刻の MLP、そして<b>交差注意の層で作り直した K・V の写像</b>（8 層×2×102,400）です。作り直した <code>nn.Linear</code> が fp32 で作られ、そのまま保存されたためで、計算の途中で bf16 と fp32 が行き来します。</p>
+</section>
+
+<section id="lmhead">
+  <h2><span class="no">07</span><span class="q">問</span>なぜ 4.5 億のうち 4,700 万は使われないのか</h2>
+  <p class="src">SmolVLM2 の設定 tie_word_embeddings=false、VLAFlowMatching.sample_actions</p>
+  <p>VLM には、最後の層の出力から「次の語」を当てるための語彙の頭（960→49,280 の線形）があります。SmolVLM2 では、これが語の埋め込み表とは<b>別の重み</b>です（共有しない設定）。SmolVLA は語を生成しないので、この頭は<b>読み込まれるが、一度も呼ばれません</b>。全体の 10.5% です。</p>
+  <p>さらに語の埋め込み表は、表から 48 行を引くだけで掛け算はしません。この 2 つを除くと、行動を作るときに掛け算に使う重みは <b>3.55 億</b>です。「4.5 億のモデル」という数は、読み込むメモリの大きさとしては正しいですが、計算の重さの目安としては 2 割ほど多めです。</p>
+  <aside class="side"><b>注</b>語彙の頭を外しても出力は変わりませんが、公開の重みのファイルとの対応が崩れるので、LeRobot は外していません。大きな π0.5 では同じ頭が 1 GB あり、12 GB の GPU では外すかどうかが効いてきます。</aside>
+</section>
+</article>
